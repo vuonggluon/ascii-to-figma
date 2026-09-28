@@ -251,6 +251,22 @@ test("scan: private components skipped, duplicates recorded, prop ids stripped",
   assert.ok(scanned.warnings.some(w => w.includes("trùng tên")));
 });
 
+test("scan: a component set Figma flags as broken does not abort the whole file", async () => {
+  const { mock, plugin } = designSystem();
+  mock.addComponentSet(mock.figma.root.children[1], {
+    name: "Broken Chip",
+    hasErrors: true,
+    definitions: { State: { type: "VARIANT", defaultValue: "On", variantOptions: ["On"] } },
+    variants: [{ variantProperties: { State: "On" } }, { variantProperties: { State: "On" } }]
+  });
+  await plugin.send({ type: "scan-ui-kit", options: { scope: "all" } });
+  assert.equal(mock.lastMessage("scan-failed"), undefined);
+  const scanned = mock.lastMessage("ui-kit-scanned");
+  assert.ok("Broken Chip" in scanned.registry.components);
+  assert.ok("Primary Button" in scanned.registry.components);
+  assert.ok(scanned.warnings.some(w => w.includes("Broken Chip")));
+});
+
 test("color linking binds exact semantic tokens only and never touches instance internals", async () => {
   const { mock, plugin } = designSystem();
   const white = mock.addVariable({ name: "colors/base/white", color: "#FFFFFF" });
@@ -434,6 +450,83 @@ test("read-screen gives back a layout that re-renders without changes", async ()
   assert.equal(again.changes.created, 0);
   assert.equal(again.changes.removed, 0);
   assert.equal(button.componentProperties["Icon Leading#1:1"].value, true, "leading icon survives the round trip");
+});
+
+test("snapshot exports the screen as PNG and lowers the scale when the image is too big", async () => {
+  const { plugin } = designSystem();
+  const pushed = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { key: "snap", width: 400, height: 300 }));
+  assert.equal(pushed.success, true, pushed.error);
+
+  const shot = await plugin.assemble({ action: "snapshot", key: "snap", scale: 2 });
+  assert.equal(shot.success, true, shot.error);
+  assert.equal(shot.screenKey, "snap");
+  assert.deepEqual([shot.width, shot.height, shot.scale], [800, 600, 2]);
+  assert.deepEqual([...Buffer.from(shot.image, "base64").subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+  // 12M pixels ≈ 16MB of base64 at scale 1 → exported again at 0.5
+  const huge = await plugin.assemble(screenTree([], { key: "huge", width: 4000, height: 3000 }));
+  assert.equal(huge.success, true, huge.error);
+  const reduced = await plugin.assemble({ action: "snapshot", key: "huge" });
+  assert.equal(reduced.success, true, reduced.error);
+  assert.equal(reduced.scale, 0.5);
+  assert.ok(reduced.warnings.some(w => w.includes("giảm scale")));
+});
+
+// Sample-text component with nested, repeated and hidden text layers
+function pageHeaderKit() {
+  const mock = createFigmaMock();
+  const page = mock.addPage("Header");
+  mock.addComponent(page, {
+    name: "Page header",
+    layoutMode: "VERTICAL",
+    frames: [
+      { name: "Header", texts: [{ name: "Title", characters: "Table header" }, { name: "Caption", characters: "Caption" }] },
+      { name: "Actions", frames: [{ name: "Button", texts: [{ name: "Text", characters: "Button" }] }, { name: "Button", texts: [{ name: "Text", characters: "Button" }] }] },
+      { name: "Meta", texts: [{ name: "Badge", characters: "Badge", hidden: true }] }
+    ]
+  });
+  return { mock, plugin: loadPlugin(mock) };
+}
+
+test("scan lists each component's visible text layers by shortest unique path", async () => {
+  const { mock, plugin } = pageHeaderKit();
+  await plugin.send({ type: "scan-ui-kit", options: { scope: "all" } });
+  const entry = mock.lastMessage("ui-kit-scanned").registry.components["Page header"];
+  assert.deepEqual(entry.texts, { Title: "Table header", Caption: "Caption", "Text@1": "Button", "Text@2": "Button" });
+});
+
+test("texts write layers by path, revert when dropped, and round-trip through pull", async () => {
+  const { mock, plugin } = pageHeaderKit();
+  const header = texts => screenTree([{ componentName: "Page header", key: "head", texts }], { key: "texts-demo" });
+  const layerText = (screenId, name, n = 0) => byId(mock, screenId).children[0].findAll(t => t.type === "TEXT" && t.name === name)[n].characters;
+
+  const first = await plugin.assemble(header({ Title: "Chi tiết đơn hàng", "Header/Caption": "DH-10245", "Text@2": "Xác nhận", Text: "?", Nope: "?" }));
+  assert.equal(first.success, true, first.error);
+  assert.equal(layerText(first.screenId, "Title"), "Chi tiết đơn hàng");
+  assert.equal(layerText(first.screenId, "Caption"), "DH-10245");
+  assert.deepEqual([layerText(first.screenId, "Text", 0), layerText(first.screenId, "Text", 1)], ["Button", "Xác nhận"]);
+  assert.ok(first.warnings.some(w => w.includes('text "Text" — khớp 2 layer') && w.includes("Text@1, Text@2")));
+  assert.ok(first.warnings.some(w => w.includes('text "Nope" — không có layer nào khớp') && w.includes("Title, Caption")));
+
+  const read = await plugin.assemble({ action: "read-screen", key: "texts-demo" });
+  assert.deepEqual(read.layout.layout.children[0].texts, { Title: "Chi tiết đơn hàng", Caption: "DH-10245", "Text@2": "Xác nhận" });
+
+  // A designer edit the engine never made survives; texts dropped from the layout go back to the kit's text
+  byId(mock, first.screenId).children[0].findAll(t => t.name === "Text")[0].characters = "Huỷ";
+  const second = await plugin.assemble(header({ Title: "Chi tiết đơn hàng" }));
+  assert.equal(second.screenId, first.screenId);
+  assert.equal(layerText(second.screenId, "Caption"), "Caption");
+  assert.deepEqual([layerText(second.screenId, "Text", 0), layerText(second.screenId, "Text", 1)], ["Huỷ", "Button"]);
+
+  const updated = await plugin.assemble({ action: "update-nodes", key: "texts-demo", set: [{ key: "head", texts: { Title: null, Caption: "Mới" } }] });
+  assert.equal(updated.success, true, updated.error);
+  assert.equal(layerText(second.screenId, "Title"), "Table header");
+  assert.equal(layerText(second.screenId, "Caption"), "Mới");
+
+  const listed = await plugin.assemble({ action: "list-texts", key: "texts-demo", node: "head" });
+  assert.deepEqual(listed.texts.map(t => [t.path, t.text, t.hidden]), [
+    ["Title", "Table header", false], ["Caption", "Mới", false], ["Text@1", "Huỷ", false], ["Text@2", "Button", false], ["Badge", "Badge", true]
+  ]);
 });
 
 test("list-screens and delete-screen work by key", async () => {

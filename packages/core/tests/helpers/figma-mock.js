@@ -293,14 +293,27 @@ class MockFrame extends MockContainer {
   // --- Components ---
   get defaultVariant() { return this.type === "COMPONENT_SET" ? this._children[0] : undefined; }
   get variantProperties() {
-    return this.type === "COMPONENT" && this.parent && this.parent.type === "COMPONENT_SET" ? this._variantProperties : null;
+    if (this.type !== "COMPONENT" || !this.parent || this.parent.type !== "COMPONENT_SET") return null;
+    if (this.parent._hasErrors) throw new Error("in get_variantProperties: Component set for node has existing errors");
+    return this._variantProperties;
   }
   get componentPropertyDefinitions() {
+    if (this._hasErrors) throw new Error("in get_componentPropertyDefinitions: Component set has existing errors");
     if (this.type === "COMPONENT" && this.parent && this.parent.type === "COMPONENT_SET") {
       throw new Error("Can only get definitions of a component set or non-variant component");
     }
     if (this.type !== "COMPONENT" && this.type !== "COMPONENT_SET") throw new Error("Not a component");
     return this._definitions || {};
+  }
+
+  async exportAsync(settings = {}) {
+    if (settings.format !== "PNG") throw new Error(`Unsupported export format ${settings.format}`);
+    const scale = settings.constraint && settings.constraint.type === "SCALE" ? settings.constraint.value : 1;
+    // Stand-in bytes: PNG signature, then one byte per exported pixel (so big screens produce big images)
+    const size = Math.max(8, Math.round(this.width * this.height * scale * scale));
+    const bytes = new Uint8Array(size);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    return bytes;
   }
 
   createInstance() {
@@ -403,6 +416,7 @@ function cloneNode(mock, source) {
   } else {
     copy = new MockNode(mock, source.type, { name: source.name, width: source.width, height: source.height, fills: source._fills });
   }
+  copy.visible = source.visible;
   return copy;
 }
 
@@ -455,6 +469,10 @@ export function createFigmaMock(options = {}) {
     },
     async loadAllPagesAsync() { for (const page of root._children) page._loaded = true; },
     getNodeById() { throw dynamicPageError("figma.getNodeById"); },
+    base64Encode(bytes) {
+      if (!(bytes instanceof Uint8Array)) throw new Error("base64Encode expects a Uint8Array");
+      return Buffer.from(bytes).toString("base64");
+    },
     async getNodeByIdAsync(id) {
       const node = mock.nodes.get(id);
       return node && !node.removed ? node : null;
@@ -520,7 +538,15 @@ export function createFigmaMock(options = {}) {
 
   const buildChildren = (parent, spec) => {
     for (const text of spec.texts || []) {
-      parent._attach(new MockText(mock, { name: text.name || "Text", characters: text.characters ?? "", propRef: text.propRef, fontName: text.fontName }));
+      const node = new MockText(mock, { name: text.name || "Text", characters: text.characters ?? "", propRef: text.propRef, fontName: text.fontName });
+      if (text.hidden) node.visible = false;
+      parent._attach(node);
+    }
+    // Nested layers: { name, texts, frames } — e.g. "Header/Title" paths inside a component
+    for (const frame of spec.frames || []) {
+      const node = new MockFrame(mock, "FRAME", { name: frame.name, layoutMode: "HORIZONTAL" });
+      buildChildren(node, frame);
+      parent._attach(node);
     }
     for (const child of spec.children || []) {
       parent._attach(new MockNode(mock, child.type || "VECTOR", { name: child.name || child.type, fills: child.fills || [{ type: "SOLID", color: hex("#000000") }] }));
@@ -545,6 +571,8 @@ export function createFigmaMock(options = {}) {
 
   mock.addComponentSet = (parent, spec) => {
     const set = new MockFrame(mock, "COMPONENT_SET", { name: spec.name, key: spec.key || `set-key-${counter}`, definitions: spec.definitions || {} });
+    // A set Figma flags as broken (e.g. duplicate variant values): its property getters throw
+    set._hasErrors = Boolean(spec.hasErrors);
     parent._attach(set);
     for (const variant of spec.variants) {
       const name = Object.entries(variant.variantProperties).map(([k, v]) => `${k}=${v}`).join(", ");

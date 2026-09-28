@@ -3,7 +3,7 @@
 // Draws a Declarative Layout JSON back as an ASCII wireframe in the syntax the
 // parser reads, so a screen can go Figma → JSON → ASCII → (edit) → JSON → Figma:
 //   - containers become boxes titled "Name #key", rows become items on one line;
-//   - components become [Component#key: Prop: Value | ...] tags;
+//   - components become [Component#key: Prop: Value | text.<layer>: Text | ...] tags;
 //   - keys are written only when they differ from what the parser would derive.
 // ASCII is a structural view: sizes, gaps, colors and complex props (arrays,
 // objects) stay in the JSON — the renderer reports what it could not express.
@@ -57,10 +57,11 @@ class Renderer {
       }
       props.push(`${sanitize(key)}: ${sanitize(value)}`);
     }
-    if (spec.isFallback) this.warn(`"${name}": isFallback chỉ giữ được trong JSON`);
-    for (const field of ["labels", "textOverrides", "segments"]) {
-      if (Array.isArray(spec[field])) this.warn(`"${name}".${field}: chỉ giữ được trong JSON`);
+    for (const [path, value] of Object.entries(spec.texts || {})) {
+      if (value === null || typeof value === "object") continue;
+      props.push(`text.${sanitize(path).replace(/:/g, "-")}: ${sanitize(value)}`);
     }
+    if (spec.isFallback) this.warn(`"${name}": isFallback chỉ giữ được trong JSON`);
     let shown = props;
     if (this.compact) {
       shown = props.slice(0, COMPACT_PROPS).map(p => (p.length > COMPACT_VALUE ? `${p.slice(0, COMPACT_VALUE - 1)}…` : p));

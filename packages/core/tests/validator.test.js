@@ -70,3 +70,19 @@ test("payload shape and actions", () => {
   assert.equal(v1.valid, false);
   assert.match(v1.errors[0], /\.y phải là số/);
 });
+
+test("texts must map layer paths to text; index-based textOverrides is gone", () => {
+  const ok = validateLayout(tree([{ componentName: "Button", texts: { Title: "Lưu", "Text@2": 3 } }]));
+  assert.deepEqual(ok.errors, []);
+  const bad = validateLayout(tree([
+    { componentName: "Button", texts: ["Lưu"] },
+    { componentName: "Chip", texts: { Title: null } },
+    { componentName: "Tabs", textOverrides: ["A", "B"] }
+  ]));
+  assert.equal(bad.errors.length, 3);
+  assert.match(bad.errors[0], /texts phải là object/);
+  assert.match(bad.errors[1], /texts\["Title"\] phải là chuỗi/);
+  assert.match(bad.errors[2], /textOverrides đã bỏ/);
+  const update = validateLayout({ action: "update-nodes", key: "s", set: [{ key: "a", texts: { Title: null } }] });
+  assert.deepEqual(update.errors, [], "null puts the component's text back in update-nodes");
+});

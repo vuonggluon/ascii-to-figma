@@ -18,6 +18,8 @@ import {
   pushAscii,
   updateNodes,
   readScreen,
+  snapshotScreen,
+  listTexts,
   listScreens,
   deleteScreen,
   searchComponents
@@ -32,9 +34,11 @@ function printHelp() {
 
 Figma (cần \`npm run bridge\` + plugin đang mở):
   push <file.ascii|file.json|->   Dựng/cập nhật màn hình. ASCII được biên dịch trước (--overrides, -r)
-  update <screen> <nodeKey> [prop=giá trị ...] [--text T] [--patch JSON]   Sửa vài node theo key
+  update <screen> <nodeKey> [prop=giá trị ...] [text.<layer>=chữ ...] [--text T] [--patch JSON]   Sửa vài node theo key
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
+  snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  texts <screen> <nodeKey>        Các text layer của 1 component trên màn hình (đường dẫn cho text.<layer>)
   screens [delete <key>]          Liệt kê / xoá màn hình do công cụ quản lý
 
 Offline:
@@ -53,7 +57,7 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
@@ -83,7 +87,7 @@ function parseFlags(list) {
       parsed._.push(arg);
     }
   }
-  for (const key of ['width', 'height', 'timeout', 'limit']) {
+  for (const key of ['width', 'height', 'timeout', 'limit', 'scale']) {
     if (parsed[key] !== undefined) {
       parsed[key] = Number(parsed[key]);
       if (!(parsed[key] > 0)) fail(`--${key} phải là số > 0`);
@@ -203,8 +207,10 @@ async function runUpdate() {
     for (const pair of pairs) {
       const eq = pair.indexOf('=');
       if (eq <= 0) fail(`"${pair}" không đúng dạng prop=giá trị`);
-      entry.properties = entry.properties || {};
-      entry.properties[pair.slice(0, eq)] = pair.slice(eq + 1);
+      const name = pair.slice(0, eq);
+      const bucket = name.startsWith('text.') ? 'texts' : 'properties';
+      entry[bucket] = entry[bucket] || {};
+      entry[bucket][bucket === 'texts' ? name.slice(5) : name] = pair.slice(eq + 1);
     }
     if (flags.text !== undefined) entry.text = flags.text;
     Object.assign(entry, parseJsonArg(flags.patch, '--patch') || {});
@@ -234,6 +240,19 @@ async function runPull() {
   if (flags.json) return report(flags.output ? { ok: true, screen: result.screen, file: flags.output, warnings: result.warnings } : result);
   if (!flags.output) console.log(content);
   report({ ...result, ok: true }, flags.output ? [`OK ${result.screen} → ${flags.output}`] : []);
+}
+
+async function runSnapshot() {
+  const result = await snapshotScreen(flags._[0], { ...bridgeOptions(), output: flags.output, scale: flags.scale });
+  report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
+}
+
+async function runTexts() {
+  const [screen, nodeKey] = flags._;
+  if (!screen || !nodeKey) fail('Thiếu tham số: texts <screen> <nodeKey>');
+  const result = await listTexts(screen, nodeKey, bridgeOptions());
+  const lines = result.ok ? result.texts.map(t => `${t.hidden ? '(ẩn) ' : ''}text.${t.path}: ${t.text.replace(/\s+/g, ' ')}`) : [];
+  report(result, lines);
 }
 
 async function runScreens() {
@@ -332,6 +351,8 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   if (command === 'push') await guard(runPush);
   else if (command === 'update') await guard(runUpdate);
   else if (command === 'pull') await guard(runPull);
+  else if (command === 'snapshot') await guard(runSnapshot);
+  else if (command === 'texts') await guard(runTexts);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
   else if (command === 'compile') runCompile();

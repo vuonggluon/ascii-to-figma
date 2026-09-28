@@ -104,7 +104,7 @@
                   "Style": "Light",
                   "Active button": "1"
                 },
-                "labels": ["Tất cả", "Tuần này", "Tháng này", "Quý 3", "Năm 2026"]
+                "texts": { "Text@1": "Tất cả", "Text@2": "Tuần này", "Text@3": "Tháng này", "Text@4": "Quý 3", "Text@5": "Năm 2026" }
               },
               {
                 "type": "ROW",

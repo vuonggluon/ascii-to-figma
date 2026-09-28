@@ -11,6 +11,9 @@
 const TAG_REGEX = /\[([\p{L}_][\p{L}\p{N}_.\-\/ ]*?)(?:#([A-Za-z0-9][A-Za-z0-9_.-]*))?(?:\s*:\s*([^\]]*))?\]/gu;
 // "Key: value" — key starts with a letter, value keeps any further ":" (URLs, times...)
 const KEY_VALUE_REGEX = /^([\p{L}_↳►][\p{L}\p{N}_\- ]{0,48}?)\s*:\s*(.*)$/su;
+// "text.<layer path>: value" writes a text layer inside the component (path from `a2f search`)
+const TEXT_LAYER_REGEX = /^text\.([^:]+?)\s*:\s*(.*)$/su;
+export const TEXT_PROP_PREFIX = "text.";
 // Segments made only of box-drawing / ruler characters are borders, not text
 const BORDER_ONLY_REGEX = /^[\s+\-=_*#~.:─━┄┈┌┐└┘├┤┬┴┼╭╮╯╰═╔╗╚╝╠╣╦╩╬]*$/u;
 // Vertical borders and masked cells split a line into independent text segments
@@ -36,6 +39,11 @@ export function parseTagProps(rawVal) {
   for (const segment of String(rawVal).split("|")) {
     const part = segment.trim();
     if (!part) continue;
+    const layer = part.match(TEXT_LAYER_REGEX);
+    if (layer) {
+      props[`${TEXT_PROP_PREFIX}${layer[1].trim()}`] = layer[2].trim();
+      continue;
+    }
     const kv = part.match(KEY_VALUE_REGEX);
     // "https://..." has a key-like prefix but is a bare value
     if (kv && !kv[2].startsWith("//")) {
@@ -71,12 +79,15 @@ function isBottomEdge(segment) {
   return segment.length > 0 && [...segment].every(isHorizontalEdge);
 }
 
-// Column of a vertical edge near `col` on this line (exact match preferred), or -1
-function edgeColumn(line, col) {
+// Column of a vertical edge near `col` on this line (exact match preferred), or -1.
+// A shifted match must not be a column that already holds an edge on the box's top row:
+// that is the border of an enclosing or neighbouring box, not this box drawn a little off.
+function edgeColumn(line, col, topLine) {
   if (isVerticalEdge(line[col] || " ")) return col;
+  const free = c => isVerticalEdge(line[c] || " ") && !isVerticalEdge(topLine[c] || " ");
   for (let d = 1; d <= EDGE_TOLERANCE; d++) {
-    if (isVerticalEdge(line[col + d] || " ")) return col + d;
-    if (isVerticalEdge(line[col - d] || " ")) return col - d;
+    if (free(col + d)) return col + d;
+    if (free(col - d)) return col - d;
   }
   return -1;
 }
@@ -100,12 +111,14 @@ function findBoxes(lines, warnings) {
         let previousClosed = false;
         for (let row = top + 1; row < lines.length; row++) {
           const current = lines[row];
-          const l = edgeColumn(current, left);
-          const r = edgeColumn(current, right);
+          const l = edgeColumn(current, left, line);
+          const r = edgeColumn(current, right, line);
           if (l < 0 || r < 0 || r <= l) break;
+          // Both edges outside the corners are the enclosing box's borders (content below a nested box)
+          if (l < left && r > right) break;
           const cornerRow = isCorner(current[l]) && isCorner(current[r]);
-          // Right below a bottom edge, another corner row is the top of the next box, not a divider
-          if (previousClosed && cornerRow) break;
+          // Right below a bottom edge (or below this top edge), another corner row is the top of the next box, not a divider
+          if ((previousClosed || row === top + 1) && cornerRow) break;
           const closes = row > top + 1 && cornerRow && isBottomEdge(current.slice(l + 1, r));
           previousClosed = closes;
           rowEdges.push([row, l, r]);

@@ -5,10 +5,11 @@ import { renderAscii, processAscii } from "../index.js";
 
 const example = name => fs.readFileSync(new URL(`../../../examples/${name}`, import.meta.url), "utf8");
 
-// Structure that ASCII can carry: kinds, names, keys, component names and primitive props
+// Structure that ASCII can carry: kinds, names, keys, component names, primitive props and text layers
 function shape(node) {
   if (node.componentName !== undefined) {
     const props = Object.entries(node.properties || {}).filter(([, v]) => typeof v !== "object").map(([k, v]) => `${k}=${v}`);
+    for (const [path, text] of Object.entries(node.texts || {})) props.push(`text.${path}=${text}`);
     return `${node.componentName}${node.key ? `#${node.key}` : ""}{${props.join(",")}}`;
   }
   if (node.type === "TEXT") return `"${node.text}"`;
@@ -26,7 +27,7 @@ test("finance dashboard v2 → ASCII → v2 keeps the structure, and ASCII is a 
   assert.equal(again.layout.direction, "HORIZONTAL");
   assert.equal(renderAscii(again).ascii, ascii);
   assert.ok(warnings.some(w => w.includes('"Sidebar".sections')), "complex props are reported, not silently dropped");
-  assert.ok(warnings.some(w => w.includes('"Segmented Control".labels')));
+  assert.ok(ascii.includes("text.Text@1: Tất cả | text.Text@2: Tuần này"), "text layers are written as text.<path>");
 });
 
 test("wireframes survive ASCII → v2 → ASCII → v2", () => {

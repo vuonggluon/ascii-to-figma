@@ -98,6 +98,53 @@ test("stacked and side-by-side boxes are not merged into phantom boxes", () => {
   assert.deepEqual(parsed.root.children.map(c => c.title), ["A", "B", "C"]);
 });
 
+test("a nested box followed by more content does not swallow its parent's rows", () => {
+  const parsed = parseAscii(`
++-- Main #main -----------------+
+| [Tabs#tabs]                   |
+| +-- Metrics #metrics -------+ |
+| | [Metric#a]    [Metric#b]  | |
+| +---------------------------+ |
+| [Table#table]                 |
++-------------------------------+`);
+  assert.deepEqual(parsed.warnings, []);
+  const kinds = parsed.root.children.map(c => (c.kind === "box" ? `box:${c.title}` : c.key));
+  assert.deepEqual(kinds, ["tabs", "box:Metrics", "table"]);
+  assert.deepEqual(parsed.root.children[1].children.map(c => c.key), ["a", "b"]);
+});
+
+test("a box stacked right under a slightly wider one is not merged into a phantom box", () => {
+  const parsed = parseAscii(`
++-- Col #col --------------+
+| +-- A #a --------------+ |
+| | [Tag#one]            | |
+| +----------------------+ |
+| +-- B #b -------------+  |
+| | [Tag#two]           |  |
+| +---------------------+  |
++--------------------------+`);
+  assert.deepEqual(parsed.warnings, []);
+  assert.deepEqual(parsed.root.children.map(c => c.key), ["a", "b"]);
+});
+
+test("a shifted edge that is another box's border (already there on the top row) is not borrowed", () => {
+  const parsed = parseAscii(`
++-- Col #col ----------------+
+| +-- A #a ----------------+ |
+| | [Tag#one]              | |
+| +------------------------+ |
+| +-- B #b ------+           |
+| | [Tag#two]    |           |
+| +--------------+           |
+| +-- C #c ----------------+ |
+| | [Tag#three]            | |
+| +------------------------+ |
++----------------------------+`);
+  assert.deepEqual(parsed.warnings, []);
+  assert.deepEqual(parsed.root.children.map(c => c.key), ["a", "b", "c"]);
+  assert.deepEqual(parsed.root.children.map(c => c.children.map(x => x.key)), [["one"], ["two"], ["three"]]);
+});
+
 test("dashboard divider splits the outer frame into two regions", () => {
   const parsed = parseAscii(example("dashboard.ascii"));
   assert.equal(parsed.root.children.length, 2);

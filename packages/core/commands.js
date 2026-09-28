@@ -214,6 +214,33 @@ export async function readScreen(target, options = {}) {
   return answer;
 }
 
+// Text layers of one component on a screen: [{ path, text, hidden }] — paths to use in "texts"
+export async function listTexts(screenKey, nodeKey, options = {}) {
+  const payload = { action: "list-texts", key: screenKey, node: nodeKey };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, screen: screenKey, node: nodeKey, texts: result.texts };
+}
+
+// Screen → PNG file, so the result can be looked at instead of only read back as structure
+export async function snapshotScreen(target, options = {}) {
+  const payload = { action: "snapshot" };
+  if (target && /^\d+:\d+$/.test(target)) payload.targetNodeId = target;
+  else if (target) payload.key = target;
+  if (options.scale !== undefined) payload.scale = options.scale;
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  if (!result.image) return { ok: false, error: "Plugin không trả về ảnh — đóng và mở lại plugin để nạp bản mới" };
+
+  const file = options.output || `${String(result.screenKey || result.screenId || "screen").replace(/[^\p{L}\p{N}_.-]+/gu, "-")}.png`;
+  fs.writeFileSync(file, Buffer.from(result.image, "base64"));
+  const answer = { ok: true, screen: result.screenKey || result.screenId, file, width: result.width, height: result.height, scale: result.scale };
+  if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
 export async function listScreens(options = {}) {
   const { result } = await runOnFigma({ action: "list-screens" }, options);
   if (!result.success) return summarizeResult(result);

@@ -9,6 +9,7 @@
 // ============================================================================
 
 import fs from "node:fs";
+import { TEXT_PROP_PREFIX } from "./ascii-parser.js";
 
 const PLUGIN_SOURCE_URL = new URL("../../figma-plugin/code.js", import.meta.url);
 const UNMATCHED_SIZE = { width: 240, height: 80 };
@@ -57,6 +58,18 @@ function elementSize(el, match, colRatio) {
     width: Math.max(UNMATCHED_SIZE.width, Math.round((el.endCol - el.startCol) * colRatio)),
     height: UNMATCHED_SIZE.height
   };
+}
+
+// Tag props → { properties, texts }: "text.<path>" entries write text layers, the rest are component props
+function tagPayload(props) {
+  const payload = {};
+  for (const [name, value] of Object.entries(props || {})) {
+    const bucket = name.startsWith(TEXT_PROP_PREFIX) ? "texts" : "properties";
+    const field = bucket === "texts" ? name.slice(TEXT_PROP_PREFIX.length) : name;
+    payload[bucket] = payload[bucket] || {};
+    payload[bucket][field] = value;
+  }
+  return payload;
 }
 
 function instanceFields(match) {
@@ -110,8 +123,7 @@ export function compileToLayoutV1(parsed, matches, options = {}) {
       if (el.kind === "text") {
         instances.push({ type: "TEXT", text: el.text, fontSize: 14, x, y });
       } else {
-        const instance = { ...instanceFields(match), x, y, width: size.width, height: size.height };
-        if (Object.keys(el.props).length > 0) instance.properties = el.props;
+        const instance = { ...instanceFields(match), x, y, width: size.width, height: size.height, ...tagPayload(el.props) };
         instances.push(instance);
       }
       cursorX = x + size.width;
@@ -174,8 +186,7 @@ function groupIntoColumns(items) {
 function compileLeaf(el, ctx, sizing) {
   if (el.kind === "text") return { type: "TEXT", text: el.text, fontSize: 14 };
   const match = ctx.byElement.get(el);
-  const node = instanceFields(match);
-  if (Object.keys(el.props).length > 0) node.properties = el.props;
+  const node = { ...instanceFields(match), ...tagPayload(el.props) };
   if (sizing) node.sizing = sizing;
   ctx.heights.set(node, match.matched && match.defaultHeight ? match.defaultHeight : UNMATCHED_SIZE.height);
   return node;

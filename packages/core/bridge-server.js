@@ -32,7 +32,8 @@ export { pushLayoutToBridge, waitForRenderResult, readBridgeToken } from "./brid
 const DEFAULT_BROWSER_ORIGINS = ["null", "https://www.figma.com", "https://figma.com"];
 const MAX_LAYOUT_BYTES = 5 * 1024 * 1024;
 const MAX_REGISTRY_BYTES = 25 * 1024 * 1024;
-const MAX_STATUS_BYTES = 5 * 1024 * 1024;
+// Results may carry a base64 PNG snapshot (see exportSnapshot in the plugin)
+const MAX_STATUS_BYTES = 16 * 1024 * 1024;
 const MAX_STORED_RESULTS = 50;
 const MAX_WAIT_SEC = 60;
 const HEARTBEAT_MS = 15000;
@@ -277,8 +278,11 @@ export class BridgeServer {
 
   async receiveStatus(req, res) {
     const feedback = await this.readJson(req, MAX_STATUS_BYTES);
-    this.lastResult = { ...feedback, receivedAt: new Date().toISOString() };
-    if (feedback.requestId) this.updateResult(feedback.requestId, { status: "done", result: this.lastResult });
+    const received = { ...feedback, receivedAt: new Date().toISOString() };
+    // GET /status stays small: the image is only kept on the request's own result
+    const { image, ...summary } = received;
+    this.lastResult = image ? { ...summary, image: "(base64 PNG — xem /result/<requestId>)" } : received;
+    if (feedback.requestId) this.updateResult(feedback.requestId, { status: "done", result: received });
 
     const warnings = Array.isArray(feedback.warnings) ? feedback.warnings.length : 0;
     if (feedback.success === false) {

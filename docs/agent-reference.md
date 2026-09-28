@@ -25,6 +25,7 @@ Load one section at a time: `a2f spec ascii | json | sizing | edit | commands` (
 - An untitled box around a single item is only a frame (no container is created).
 - Keep box edges aligned. Up to 2 columns off is tolerated (with a warning); more breaks the box. Same-length text edits keep alignment.
 - Icons are not tags: use the `icon` property (`icon: add`). A label starting with `+` gets the `add` icon.
+- Text inside a component that no prop exposes: `text.<layer>: value`, e.g. `[Page header#head: Search: false | text.Title: Đơn hàng | text.Caption: 12 đơn mới]`. `a2f search` lists each component's layers as `Texts: [Title="Table header", …]`; use those paths exactly (`Header/Title` when a name repeats, `Text@2` for the 2nd of identical ones). Set every visible text the screen needs, otherwise the kit's sample text stays.
 - ASCII carries structure, component names, string/number/boolean props and keys. Sizes, colors, gaps and object/array props go in overrides (see `json`).
 
 ## json · Layout JSON and overrides
@@ -39,7 +40,7 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
 ```
 
 - Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius`, `strokeColor`, `sizing`, `children`.
-- Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `textOverrides` (array), `isFallback: true` (plugin placeholder on purpose).
+- Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `texts` (`{"<layer path>": "text"}`, see `ascii`), `isFallback: true` (plugin placeholder on purpose).
 - Text: `type: "TEXT"`, `text`, `fontSize`, `fontWeight`, `color`, `textAlign`.
 - Keys without an explicit `key` are derived: `c.<component-slug>.<n>`, `f.<name-slug>.<n>` (`f.<n>` unnamed), `t.<n>` — counted among siblings. `pull --keys` / `preview --keys` show them all.
 - Overrides (`push --overrides`, `compile --overrides`): `{"<key or key path>": {partial node}, "@screen": {partial screen}}`. A key path may be its end (`pending/o1001`). `null` removes a field; objects merge; arrays replace; `children` cannot be overridden.
@@ -56,7 +57,7 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
 ## edit · Editing existing screens
 
 - Same screen key → only differences are applied: kept nodes keep their id, comments and prototype links; new nodes are inserted; nodes removed from the layout are deleted (not with `"mode":"patch"`); changing `componentName` swaps the instance; props removed from the layout go back to the component default. Layers the designer added by hand are always kept.
-- Small change → `a2f update <screen> <nodeKey> Prop=Value [--text T] [--patch '{"sizing":{...}}']`, or several nodes: `--set '[{"key":"o1001","properties":{"Title":"X"}},{"key":"t.0","text":"Y"}]'`. The patch is applied on top of the node's current state in Figma, so the designer's other changes stay.
+- Small change → `a2f update <screen> <nodeKey> Prop=Value text.<layer>=Chữ [--text T] [--patch '{"sizing":{...}}']`, or several nodes: `--set '[{"key":"o1001","properties":{"Title":"X"},"texts":{"Caption":"Y"}},{"key":"t.0","text":"Z"}]'`. `"texts":{"<layer>":null}` puts the component's own text back; texts removed from a pushed layout do too. `a2f texts <screen> <nodeKey>` lists the layers of a placed component. The patch is applied on top of the node's current state in Figma, so the designer's other changes stay.
 - The designer may have edited the screen: start from `a2f pull <screen> --keys` (ASCII with every key) or `--format json`.
 - Screens are matched by key, then by exact name among screens this tool created. A hand-made frame is replaced only when targeted explicitly (`screen.targetNodeId` or `"target":"selection"`); never copy `targetNodeId` from examples.
 
@@ -70,6 +71,8 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 | `push <file.ascii\|file.json\|-> [--overrides JSON\|file] [--key k] [--name n] [--no-wait]` | `{ok, screen, changes, components, placeholders, warnings}` |
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |
+| `snapshot [screen\|nodeId] [-o file.png] [--scale N]` | `{ok, screen, file, width, height}` — PNG to look at the rendered screen |
+| `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |
 

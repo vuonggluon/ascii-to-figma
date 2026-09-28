@@ -616,8 +616,17 @@ function describeComponent(node, pageName) {
   if (isSet) {
     const variants = {};
     for (const child of node.children) {
-      if (child.type !== "COMPONENT" || !child.variantProperties) continue;
-      for (const [propName, propVal] of Object.entries(child.variantProperties)) {
+      if (child.type !== "COMPONENT") continue;
+      // Figma throws on variants of a set with errors (e.g. two variants with the same values)
+      let variantProps = null;
+      try {
+        variantProps = child.variantProperties;
+      } catch (e) {
+        warn(`Component set "${node.name}" đang lỗi trong Figma (${errorMessage(e)}) — registry thiếu một phần variants, hãy sửa set này`);
+        continue;
+      }
+      if (!variantProps) continue;
+      for (const [propName, propVal] of Object.entries(variantProps)) {
         if (!variants[propName]) variants[propName] = [];
         if (!variants[propName].includes(propVal)) variants[propName].push(propVal);
       }
@@ -638,6 +647,19 @@ function describeComponent(node, pageName) {
     if (clean && !props.includes(clean)) props.push(clean);
   }
   entry.exposedProps = props;
+
+  // Visible text layers an agent can write through "texts" (path → default text)
+  if (sizeSource) {
+    const layers = describeTextLayers(sizeSource).filter(t => !t.hidden);
+    if (layers.length > 0) {
+      entry.texts = {};
+      for (const layer of layers.slice(0, MAX_SCAN_TEXTS)) {
+        const text = layer.text.replace(/\s+/g, " ").trim();
+        entry.texts[layer.path] = text.length > MAX_SCAN_TEXT_LENGTH ? `${text.slice(0, MAX_SCAN_TEXT_LENGTH - 1)}…` : text;
+      }
+      if (layers.length > MAX_SCAN_TEXTS) entry.moreTexts = layers.length - MAX_SCAN_TEXTS;
+    }
+  }
   return entry;
 }
 
@@ -653,11 +675,15 @@ async function handleScanUiKit(options) {
     for (const node of figma.currentPage.selection) roots.push({ node, pageName: figma.currentPage.name });
   } else {
     pagesToScan = scanAll ? figma.root.children.slice() : [figma.currentPage];
-    for (const page of pagesToScan) {
+    for (let i = 0; i < pagesToScan.length; i++) {
+      const page = pagesToScan[i];
+      // Loading every page of a large Design System takes a while: show which one is in progress
+      if (pagesToScan.length > 1) postStatus(`Đang tải trang ${i + 1}/${pagesToScan.length}: ${page.name}`);
       await loadPage(page);
       roots.push({ node: page, pageName: page.name });
     }
   }
+  postStatus("Đang đọc components…");
 
   const registry = {
     metadata: {
@@ -692,7 +718,13 @@ async function handleScanUiKit(options) {
         existing.duplicates = existing.duplicates || [];
         existing.duplicates.push({ id: comp.id, key: comp.key, pageName });
       } else {
-        registry.components[comp.name] = describeComponent(comp, pageName);
+        // One broken component must not abort the scan of the whole file
+        try {
+          registry.components[comp.name] = describeComponent(comp, pageName);
+        } catch (e) {
+          warn(`Không đọc đầy đủ được "${comp.name}" (${errorMessage(e)}) — chỉ lưu id/key`);
+          registry.components[comp.name] = { name: comp.name, type: comp.type, id: comp.id, key: comp.key, pageName, exposedProps: [] };
+        }
       }
     }
   }
@@ -961,7 +993,9 @@ async function applyInstanceProperties(instance, item, definitions, label) {
       }
     } else {
       const names = textPropKeys.map(cleanPropName).join(", ");
-      warn(`${label}: không biết ghi "${labelValue}" vào đâu (không có property Text/Label)${names ? ` — dùng tên property: ${names}` : ""}`);
+      // Layers bound to TEXT props are written through the props; otherwise point at the layer paths
+      const layers = names ? "" : describeTextLayers(instance).filter(t => !t.hidden).map(t => `text.${t.path}`).slice(0, 8).join(", ");
+      warn(`${label}: không biết ghi "${labelValue}" vào đâu (không có property Text/Label)${names ? ` — dùng tên property: ${names}` : ""}${layers ? ` — dùng ${layers}` : ""}`);
     }
   }
 
@@ -1018,21 +1052,147 @@ async function swapLeadingIcon(instance, iconName, label) {
   }
 }
 
-async function applyTextOverrides(instance, item, label) {
-  const overrides = item.textOverrides || item.labels || item.segments;
-  if (!Array.isArray(overrides) || overrides.length === 0) return;
-  const textNodes = instance.findAll(n => n.type === "TEXT");
-  if (overrides.length > textNodes.length) {
-    warn(`${label}: có ${overrides.length} textOverrides nhưng component chỉ có ${textNodes.length} text layer`);
+// ----------------------------------------------------------------------------
+// Text layers inside a component, addressed by the path of layer names (never by order):
+//   "Title"            shortest suffix of the name path that is unique in the component
+//   "Header/Title"     a longer suffix when the last name alone is ambiguous
+//   "Text@2"           the 2nd layer ending with "Text" (document order) when no path is unique
+// Hidden layers count too, so a path does not change when a boolean prop shows/hides a layer.
+// ----------------------------------------------------------------------------
+const MAX_SCAN_TEXTS = 16;
+const MAX_SCAN_TEXT_LENGTH = 40;
+
+// "/", "|", ":", "[", "]" would break the path or the ASCII tag syntax
+function layerSegment(name) {
+  return String(name || "").replace(/[\/|:\[\]]/g, "-").replace(/\s+/g, " ").trim() || "-";
+}
+
+function normalizeSegment(segment) {
+  return String(segment).normalize("NFC").trim().toLowerCase();
+}
+
+function textLayerEntries(root) {
+  return root.findAll(n => n.type === "TEXT").map(node => {
+    const segments = [];
+    for (let current = node; current && current !== root; current = current.parent) segments.unshift(layerSegment(current.name));
+    return { node, segments, normalized: segments.map(normalizeSegment) };
+  });
+}
+
+function endsWithSegments(entry, suffix) {
+  const offset = entry.normalized.length - suffix.length;
+  return offset >= 0 && suffix.every((segment, i) => entry.normalized[offset + i] === segment);
+}
+
+function labelTextEntries(entries) {
+  return entries.map(entry => {
+    for (let size = 1; size <= entry.segments.length; size++) {
+      const suffix = entry.normalized.slice(-size);
+      if (entries.filter(other => endsWithSegments(other, suffix)).length === 1) return entry.segments.slice(-size).join("/");
+    }
+    const last = entry.normalized.slice(-1);
+    const same = entries.filter(other => endsWithSegments(other, last));
+    return `${entry.segments[entry.segments.length - 1]}@${same.indexOf(entry) + 1}`;
+  });
+}
+
+function resolveTextPath(entries, path) {
+  const match = /^(.*?)@(\d+)$/.exec(String(path).trim());
+  const suffix = (match ? match[1] : String(path)).split("/").map(normalizeSegment).filter(Boolean);
+  if (suffix.length === 0) return { error: "đường dẫn rỗng" };
+  const candidates = entries.filter(entry => endsWithSegments(entry, suffix));
+  if (match) {
+    const entry = candidates[Number(match[2]) - 1];
+    return entry ? { entry } : { error: candidates.length ? `chỉ có ${candidates.length} layer khớp` : "không có layer nào khớp" };
   }
-  for (let i = 0; i < Math.min(overrides.length, textNodes.length); i++) {
-    if (!(await loadFontsForTextNode(textNodes[i]))) continue;
+  if (candidates.length === 1) return { entry: candidates[0] };
+  return { error: candidates.length ? `khớp ${candidates.length} layer — ghi rõ hơn` : "không có layer nào khớp", candidates };
+}
+
+function isVisibleWithin(node, root) {
+  for (let current = node; current && current !== root; current = current.parent) {
+    if (current.visible === false) return false;
+  }
+  return true;
+}
+
+// [{ path, text, hidden }] — what an agent can write through "texts"
+function describeTextLayers(root) {
+  const entries = textLayerEntries(root);
+  const labels = labelTextEntries(entries);
+  return entries.map((entry, i) => ({ path: labels[i], text: entry.node.characters, hidden: !isVisibleWithin(entry.node, root) }));
+}
+
+async function writeTextLayer(node, value, label, path) {
+  if (node.characters === value) return;
+  if (!(await loadFontsForTextNode(node))) return;
+  try {
+    node.characters = value;
+  } catch (e) {
+    warn(`${label}: không ghi được text "${path}" — ${errorMessage(e)}`);
+  }
+}
+
+async function applyTexts(instance, spec, label) {
+  const texts = spec.texts && typeof spec.texts === "object" && !Array.isArray(spec.texts) ? spec.texts : {};
+  const previous = readJsonData(instance, PD_TEXTS);
+  if (Object.keys(texts).length === 0 && Object.keys(previous).length === 0) return;
+
+  const entries = textLayerEntries(instance);
+  const written = new Set();
+  const applied = {};
+  for (const path of Object.keys(texts)) {
+    const found = resolveTextPath(entries, path);
+    if (!found.entry) {
+      const labels = labelTextEntries(entries);
+      const pool = found.candidates && found.candidates.length ? found.candidates.map(c => labels[entries.indexOf(c)]) : labels;
+      warn(`${label}: text "${path}" — ${found.error}. Có: ${pool.slice(0, 12).join(", ")}${pool.length > 12 ? ", …" : ""}`);
+      continue;
+    }
+    written.add(found.entry.node);
+    applied[path] = String(texts[path]);
+    await writeTextLayer(found.entry.node, applied[path], label, path);
+  }
+
+  // Texts set by an earlier render but gone from the spec go back to the component's own text;
+  // layers the engine never wrote (designer edits) are left untouched
+  const removed = Object.keys(previous).filter(path => !(path in texts));
+  if (removed.length > 0) {
+    let main = null;
     try {
-      textNodes[i].characters = String(overrides[i]);
+      main = await instance.getMainComponentAsync();
     } catch (e) {
-      warn(`${label}: không ghi được text #${i + 1} — ${errorMessage(e)}`);
+      main = null;
+    }
+    const mainEntries = main ? textLayerEntries(main) : [];
+    for (const path of removed) {
+      const current = resolveTextPath(entries, path).entry;
+      const original = resolveTextPath(mainEntries, path).entry;
+      if (current && original && !written.has(current.node)) await writeTextLayer(current.node, original.node.characters, label, path);
     }
   }
+  instance.setPluginData(PD_TEXTS, Object.keys(applied).length ? JSON.stringify(applied) : "");
+}
+
+// Visible texts that differ from the main component (+ the ones the engine wrote), keyed by path
+function readInstanceTexts(instance, main) {
+  const entries = textLayerEntries(instance);
+  if (entries.length === 0) return undefined;
+  const labels = labelTextEntries(entries);
+  const mainEntries = textLayerEntries(main);
+  const setByEngine = new Set();
+  for (const path of Object.keys(readJsonData(instance, PD_TEXTS))) {
+    const found = resolveTextPath(entries, path).entry;
+    if (found) setByEngine.add(found.node);
+  }
+  const texts = {};
+  entries.forEach((entry, i) => {
+    const engine = setByEngine.has(entry.node);
+    if (!engine && !isVisibleWithin(entry.node, instance)) return;
+    const original = resolveTextPath(mainEntries, labels[i]).entry;
+    if (engine || !original || original.node.characters !== entry.node.characters) texts[labels[i]] = entry.node.characters;
+  });
+  return Object.keys(texts).length ? texts : undefined;
 }
 
 // ----------------------------------------------------------------------------
@@ -1327,6 +1487,7 @@ const PD_KEY = "a2f:key";              // key of a node among its siblings
 const PD_KIND = "a2f:kind";            // screen | container | text | instance | placeholder
 const PD_COMPONENT = "a2f:component";  // component (set) id an instance was created from
 const PD_PROPS = "a2f:props";          // component props the engine set last time
+const PD_TEXTS = "a2f:texts";          // text layers (by path) the engine wrote last time
 const PD_RESIZED = "a2f:resized";      // the engine resized this instance away from its natural size
 const PD_SPEC = "a2f:spec";            // placeholder spec, so it can be read back and reused
 const PD_SCREEN = "a2f:screen";        // screen key of a managed screen frame
@@ -1617,7 +1778,7 @@ function applyFills(queue) {
 
 function placeholderSpec(spec) {
   const stored = { componentName: spec.componentName, isFallback: true };
-  for (const key of ["properties", "width", "height", "sizing", "labels", "textOverrides"]) {
+  for (const key of ["properties", "width", "height", "sizing", "texts"]) {
     if (spec[key] !== undefined) stored[key] = spec[key];
   }
   return stored;
@@ -1642,7 +1803,7 @@ async function configureInstance(instance, spec, master, label) {
     instance.setPluginData(PD_RESIZED, "");
   }
   await applyInstanceProperties(instance, spec, componentDefinitions(master), label);
-  await applyTextOverrides(instance, spec, label);
+  await applyTexts(instance, spec, label);
 }
 
 function styleText(text, spec) {
@@ -2000,6 +2161,7 @@ async function serializeNode(node, parent, budget, options) {
       key,
       nodeId: family.id,
       properties: Object.keys(properties).length > 0 ? properties : undefined,
+      texts: readInstanceTexts(node, main),
       sizing: readSizing(node, parent, { width: main.width, height: main.height })
     });
   }
@@ -2267,6 +2429,10 @@ function mergeSpec(base, patch) {
         if (value[name] !== null) props[name] = value[name];
       }
       result.properties = props;
+    } else if (field === "texts" && value && typeof value === "object" && !Array.isArray(value)) {
+      const texts = Object.assign({}, result.texts, value);
+      for (const path of Object.keys(value)) if (value[path] === null) delete texts[path];
+      result.texts = texts;
     } else if (value === null) {
       delete result[field];
     } else if (value && typeof value === "object" && !Array.isArray(value) && result[field] && typeof result[field] === "object") {
@@ -2351,6 +2517,24 @@ function postActionResult(requestId, action, data) {
   figma.ui.postMessage(Object.assign({ type: "assemble-complete", success: true, requestId, action, warnings: assemblyWarnings.slice() }, data));
 }
 
+// PNG of a screen so the agent can see what was rendered. The image travels UI → bridge as base64,
+// so large screens are exported at a lower scale instead of exceeding the bridge's body limit.
+const MAX_SNAPSHOT_BASE64 = 12 * 1024 * 1024;
+
+async function exportSnapshot(node, requestedScale) {
+  let scale = isPositiveNumber(requestedScale) ? Math.min(requestedScale, 4) : 1;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const bytes = await node.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: scale } });
+    const image = figma.base64Encode(bytes);
+    if (image.length <= MAX_SNAPSHOT_BASE64) {
+      if (attempt > 0) warn(`Ảnh quá lớn — đã giảm scale xuống ${scale}`);
+      return { image, format: "PNG", scale, width: Math.round(node.width * scale), height: Math.round(node.height * scale) };
+    }
+    scale = scale / 2;
+  }
+  throw new Error("Ảnh chụp màn hình quá lớn kể cả khi giảm scale");
+}
+
 async function handleAction(payload, requestId) {
   const action = payload.action;
 
@@ -2381,6 +2565,24 @@ async function handleAction(payload, requestId) {
     const target = await resolveScreenTarget(payload);
     const layout = await serializeScreen(target);
     postActionResult(requestId, action, { layout, screenName: target.name, screenId: target.id, screenKey: screenKeyOf(target) || undefined });
+    return;
+  }
+
+  if (action === "list-texts") {
+    if (!payload.key || !payload.node) throw new Error('list-texts cần "key" (màn hình) và "node" (key của component)');
+    const screen = await findScreenByKey(String(payload.key));
+    if (!screen) throw new Error(`Không có màn hình với key "${payload.key}"`);
+    const found = findNodeByKeyPath(screen, String(payload.node));
+    if (found.error) throw new Error(found.error);
+    if (found.node.type !== "INSTANCE") throw new Error(`"${payload.node}" không phải component instance`);
+    postActionResult(requestId, action, { screenKey: String(payload.key), node: String(payload.node), texts: describeTextLayers(found.node) });
+    return;
+  }
+
+  if (action === "snapshot") {
+    const target = await resolveScreenTarget(payload);
+    const snapshot = await exportSnapshot(target, payload.scale);
+    postActionResult(requestId, action, Object.assign({ screenName: target.name, screenId: target.id, screenKey: screenKeyOf(target) || undefined }, snapshot));
     return;
   }
 

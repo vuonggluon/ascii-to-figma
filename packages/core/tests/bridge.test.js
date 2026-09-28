@@ -213,6 +213,14 @@ test("CLI --json: push ASCII with overrides, update by key, pull with keys, scre
   const screens = await run("screens");
   assert.deepEqual(screens.json, { ok: true, screens: [{ key: "orders", name: "Đơn hàng", page: "Page 1" }] });
 
+  const shot = await run("snapshot", "orders", "-o", "orders.png", "--scale", "2");
+  assert.equal(shot.code, 0, JSON.stringify(shot.json));
+  assert.equal(shot.json.file, "orders.png");
+  assert.equal(shot.json.scale, 2);
+  assert.deepEqual([...fs.readFileSync(path.join(tmpDir, "orders.png")).subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  const status = await fetch(`http://127.0.0.1:${bridge.port}/status`, { headers: { Authorization: `Bearer ${TOKEN}` } }).then(r => r.json());
+  assert.ok(!status.lastResult.image.startsWith("iVBOR"), "GET /status does not carry the image");
+
   const bad = await run("update", "orders", "nope", "Label=x");
   assert.equal(bad.code, 1);
   assert.equal(bad.json.ok, false);

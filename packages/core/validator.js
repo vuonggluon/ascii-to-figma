@@ -12,7 +12,7 @@ const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME"
 const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
 const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
 const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
-const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes"]);
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts"]);
 const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 const NODE_ID = /^\d+:\d+$/;
 const MAX_DEPTH = 40;
@@ -130,6 +130,19 @@ function validateContainerProps(spec, path, report) {
   validateColor(spec.strokeColor, `${path}.strokeColor`, report);
 }
 
+const REMOVED_TEXT_FIELDS = ["textOverrides", "labels", "segments"];
+
+// texts: { "<layer path>": "text" } — null (update-nodes only) puts the component's own text back
+function validateTexts(texts, path, report, { allowNull = false } = {}) {
+  if (texts === undefined) return;
+  if (!isObject(texts)) return report.error(`${path}.texts phải là object { "<tên layer>": "nội dung" }`);
+  for (const [layer, value] of Object.entries(texts)) {
+    if (!layer.trim()) report.error(`${path}.texts: tên layer rỗng`);
+    const ok = typeof value === "string" || typeof value === "number" || (allowNull && value === null);
+    if (!ok) report.error(`${path}.texts["${layer}"] phải là chuỗi${allowNull ? " (hoặc null để trả về chữ gốc)" : ""}`);
+  }
+}
+
 function validateInstance(spec, path, report) {
   if (spec.componentName !== undefined && (typeof spec.componentName !== "string" || !spec.componentName.trim())) {
     report.error(`${path}.componentName phải là chuỗi khác rỗng`);
@@ -146,8 +159,9 @@ function validateInstance(spec, path, report) {
   if (spec.variant !== undefined) {
     report.warning(`${path}.variant không được dùng — đưa variant vào properties (vd "properties": { "Size": "Large" })`);
   }
-  for (const key of ["textOverrides", "labels", "segments"]) {
-    if (spec[key] !== undefined && !Array.isArray(spec[key])) report.error(`${path}.${key} phải là mảng chuỗi`);
+  validateTexts(spec.texts, path, report);
+  for (const key of REMOVED_TEXT_FIELDS) {
+    if (spec[key] !== undefined) report.error(`${path}.${key} đã bỏ (ghi theo thứ tự layer) — dùng "texts": { "<tên layer>": "nội dung" }, tên layer xem bằng \`a2f search\``);
   }
   if (Array.isArray(spec.children) && spec.children.length > 0) {
     report.warning(`${path}: component instance không nhận "children" — phần này sẽ bị bỏ qua`);
@@ -201,7 +215,8 @@ function validateTreeNode(spec, path, depth, report) {
   validateContainerProps(spec, path, report);
 
   if (spec.children === undefined || (Array.isArray(spec.children) && spec.children.length === 0)) {
-    report.warning(`${path}: container không có children → frame rỗng`);
+    // An empty frame with a fill or stroke is a shape (chart bar, divider, swatch); only invisible ones are suspicious
+    if (!spec.bg && !spec.strokeColor) report.warning(`${path}: container không có children → frame rỗng`);
     return;
   }
   if (!Array.isArray(spec.children)) {
@@ -259,6 +274,10 @@ function validateUpdateSet(payload, report) {
     if (Object.keys(entry).length < 2) report.error(`${path}: không có thay đổi nào ngoài "key"`);
     if ("children" in entry) report.error(`${path}: update-nodes không đổi "children" — đẩy lại cả layout để đổi cấu trúc`);
     if (entry.properties !== undefined && !isObject(entry.properties)) report.error(`${path}.properties phải là object`);
+    validateTexts(entry.texts, path, report, { allowNull: true });
+    for (const key of REMOVED_TEXT_FIELDS) {
+      if (entry[key] !== undefined) report.error(`${path}.${key} đã bỏ — dùng "texts"`);
+    }
     if (entry.sizing !== undefined) validateSizing(entry.sizing, path, report);
     for (const color of ["bg", "strokeColor", "color"]) {
       if (entry[color] !== undefined && entry[color] !== null) validateColor(entry[color], `${path}.${color}`, report);
@@ -286,8 +305,14 @@ export function validateLayout(payload) {
       report.error(`key ${JSON.stringify(payload.key)} không hợp lệ`);
     }
     if (payload.action === "delete-screen" && payload.key === undefined) report.error(`delete-screen cần "key"`);
+    if (payload.action === "list-texts" && (payload.key === undefined || typeof payload.node !== "string" || !payload.node)) {
+      report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
+    }
     if (payload.action === "update-nodes") validateUpdateSet(payload, report);
-    const needsTarget = ["read-screen", "inspect-colors", "link-colors"].includes(payload.action);
+    if (payload.scale !== undefined && !(typeof payload.scale === "number" && payload.scale > 0 && payload.scale <= 4)) {
+      report.error(`scale ${JSON.stringify(payload.scale)} phải là số trong (0, 4]`);
+    }
+    const needsTarget = ["read-screen", "snapshot", "inspect-colors", "link-colors"].includes(payload.action);
     if (needsTarget && payload.targetNodeId === undefined && payload.key === undefined) {
       report.warning(`Không có key/targetNodeId → plugin dùng frame đang được chọn`);
     }

@@ -85,3 +85,14 @@ test("searchComponents ranks by name and returns registry lines", () => {
   assert.match(results[0], /^- Button \(Variants: \[Variant: Primary\/Secondary\/Outline\/Destructive/);
   assert.equal(searchComponents(registry, "stat card").results[0].split(" (")[0], "- StatCard");
 });
+
+test("text.<layer> in a tag becomes texts; search shows each component's text layers", () => {
+  const compiled = compileAscii("[Button#pay: Size: Large | text.Header/Title: Thanh toán | text.Text@2: 250k]", { registry });
+  assert.deepEqual(compiled.errors, []);
+  const pay = compiled.layout.layout.children[0];
+  assert.deepEqual(pay.properties, { Size: "Large" });
+  assert.deepEqual(pay.texts, { "Header/Title": "Thanh toán", "Text@2": "250k" });
+
+  const withTexts = { components: { "Page header": { name: "Page header", id: "1:1", texts: { Title: "Table header", Caption: "Caption" }, moreTexts: 3 } } };
+  assert.deepEqual(searchComponents(withTexts, "page header").results, ['- Page header (Texts: [Title="Table header", Caption="Caption", +3])']);
+});

@@ -7,6 +7,7 @@
 // Pages that hold icon / logo / emoji libraries: thousands of entries an agent never places as components
 export const ICON_PAGE_PATTERN = /icon|logo|emoji|flag|illustration/i;
 const MAX_VARIANT_VALUES = 8;
+const MAX_LISTED_TEXTS = 8;
 const PREFERRED_WORDS = ["primary", "default", "basic", "base", "standard", "main"];
 
 // Figma convention: components starting with "_" or "." are private building blocks
@@ -41,6 +42,13 @@ export function describeEntry(entry) {
   const variantAxes = new Set(Object.keys(entry.variants || {}));
   const nonVariantProps = [...new Set(props)].filter(p => p && !variantAxes.has(p));
   if (nonVariantProps.length > 0) parts.push(`Props: [${nonVariantProps.join(", ")}]`);
+  // Text layers written with "text.<path>: …" (path → default text)
+  const texts = Object.entries(entry.texts || {});
+  if (texts.length > 0) {
+    const hidden = Math.max(0, texts.length - MAX_LISTED_TEXTS) + (entry.moreTexts || 0);
+    const shown = texts.slice(0, MAX_LISTED_TEXTS).map(([path, text]) => `${path}="${text}"`);
+    parts.push(`Texts: [${shown.join(", ")}${hidden > 0 ? `, +${hidden}` : ""}]`);
+  }
   if (entry.duplicates && entry.duplicates.length) parts.push(`${entry.duplicates.length + 1} bản trùng tên → dùng nodeId ${entry.id}`);
   return `- ${entry.name}${parts.length ? ` (${parts.join(" | ")})` : ""}`;
 }
