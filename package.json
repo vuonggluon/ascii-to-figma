@@ -1,0 +1,35 @@
+{
+  "name": "ascii-to-figma",
+  "version": "1.0.0",
+  "description": "Decoupled ASCII-to-Figma UI Kit Assembly Engine without AutoLayout Collapse",
+  "main": "packages/core/index.js",
+  "type": "module",
+  "bin": {
+    "ascii-to-figma": "./packages/cli/bin/cli.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vuonggluon/ascii-to-figma.git"
+  },
+  "scripts": {
+    "start": "node packages/cli/bin/cli.js",
+    "bridge": "node packages/core/bridge-server.js",
+    "push": "node scripts/push-layout.js",
+    "test": "node packages/core/test.js",
+    "demo": "node packages/cli/bin/cli.js compile examples/dashboard.ascii --registry examples/sample-ui-kit-registry.json"
+  },
+  "keywords": [
+    "figma",
+    "figma-plugin",
+    "mcp",
+    "ascii",
+    "wireframe",
+    "ui-kit",
+    "design-system",
+    "autolayout",
+    "ai-agent",
+    "gemini"
+  ],
+  "author": "Nhan Vuong <vuonggluon@users.noreply.github.com>",
+  "license": "MIT"
+}

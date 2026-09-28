@@ -1,0 +1,97 @@
+{
+  "metadata": {
+    "scannedAt": "2026-09-25T22:00:00.000Z",
+    "fileName": "Enterprise UI Kit 2026",
+    "pageName": "Components"
+  },
+  "components": {
+    "Navbar": {
+      "name": "Navbar",
+      "type": "COMPONENT",
+      "id": "101:201",
+      "key": "nav_key_99812",
+      "defaultWidth": 1360,
+      "defaultHeight": 72,
+      "hasAutoLayout": true,
+      "exposedProps": ["BrandName", "UserEmail"]
+    },
+    "StatCard": {
+      "name": "StatCard",
+      "type": "COMPONENT_SET",
+      "id": "102:301",
+      "key": "stat_key_77182",
+      "defaultWidth": 420,
+      "defaultHeight": 140,
+      "hasAutoLayout": true,
+      "variants": {
+        "Type": ["Primary", "Success", "Warning"],
+        "Trend": ["Up", "Down", "Neutral"]
+      },
+      "exposedProps": ["Title", "Value", "Subtitle"]
+    },
+    "ChartCard": {
+      "name": "ChartCard",
+      "type": "COMPONENT",
+      "id": "103:401",
+      "key": "chart_key_55192",
+      "defaultWidth": 890,
+      "defaultHeight": 440,
+      "hasAutoLayout": true,
+      "exposedProps": ["ChartTitle", "TimeRange"]
+    },
+    "RecentActivity": {
+      "name": "RecentActivity",
+      "type": "COMPONENT",
+      "id": "104:501",
+      "key": "activity_key_33102",
+      "defaultWidth": 440,
+      "defaultHeight": 440,
+      "hasAutoLayout": true,
+      "exposedProps": ["HeaderTitle"]
+    },
+    "Button": {
+      "name": "Button",
+      "type": "COMPONENT_SET",
+      "id": "105:601",
+      "key": "btn_key_11202",
+      "defaultWidth": 140,
+      "defaultHeight": 44,
+      "hasAutoLayout": true,
+      "variants": {
+        "Variant": ["Primary", "Secondary", "Outline", "Destructive"],
+        "Size": ["MD", "SM", "LG"]
+      },
+      "exposedProps": ["Label", "IconLeft"]
+    },
+    "SearchBar": {
+      "name": "SearchBar",
+      "type": "COMPONENT",
+      "id": "106:701",
+      "key": "search_key_44812",
+      "defaultWidth": 320,
+      "defaultHeight": 40,
+      "hasAutoLayout": true,
+      "exposedProps": ["Placeholder"]
+    },
+    "Avatar": {
+      "name": "Avatar",
+      "type": "COMPONENT",
+      "id": "107:801",
+      "key": "avatar_key_88192",
+      "defaultWidth": 40,
+      "defaultHeight": 40,
+      "hasAutoLayout": true,
+      "exposedProps": ["Initials", "Status"]
+    },
+    "DataTable": {
+      "name": "DataTable",
+      "type": "COMPONENT",
+      "id": "108:901",
+      "key": "table_key_66192",
+      "defaultWidth": 1360,
+      "defaultHeight": 320,
+      "hasAutoLayout": true,
+      "exposedProps": ["TableTitle"]
+    }
+  }
+}

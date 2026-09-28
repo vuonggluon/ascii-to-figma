@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>ASCII to Figma</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-subtle: #f8fafc;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --border: #e2e8f0;
+      --border-focus: #3b82f6;
+      --success-bg: #ecfdf5;
+      --success-text: #065f46;
+      --success-border: #a7f3d0;
+      --error-bg: #fef2f2;
+      --error-text: #991b1b;
+      --error-border: #fecaca;
+      --radius: 6px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); font-size: 11.5px; line-height: 1.4; padding: 10px 12px; }
+
+    /* Compact Header */
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    .logo { display: flex; align-items: center; gap: 5px; font-weight: 700; font-size: 12px; color: var(--text); }
+    
+    .bridge-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.15s; user-select: none; }
+    .bridge-pill.connected { background: var(--success-bg); color: #059669; border: 1px solid var(--success-border); }
+    .bridge-pill.disconnected { background: var(--bg-subtle); color: var(--text-muted); border: 1px solid #cbd5e1; }
+    .bridge-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+    /* Compact Tabs (Chỉ 2 tabs thiết yếu) */
+    .tabs { display: flex; gap: 3px; background: var(--bg-subtle); padding: 3px; border-radius: var(--radius); margin-bottom: 8px; border: 1px solid var(--border); }
+    .tab-btn { flex: 1; padding: 5px 8px; font-size: 11px; font-weight: 600; border: none; background: transparent; color: var(--text-muted); border-radius: 4px; cursor: pointer; transition: all 0.12s; }
+    .tab-btn.active { background: #ffffff; color: var(--primary); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+
+    /* Form Controls */
+    .form-group { margin-bottom: 8px; }
+    .label { display: block; font-weight: 600; font-size: 11px; margin-bottom: 3px; color: var(--text); }
+    .select, .input, .textarea { width: 100%; border: 1px solid var(--border); border-radius: var(--radius); padding: 5px 8px; font-size: 11px; color: var(--text); background: #ffffff; outline: none; }
+    .select:focus, .input:focus, .textarea:focus { border-color: var(--border-focus); }
+    .textarea { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 10px; resize: vertical; min-height: 75px; max-height: 150px; }
+
+    /* Action Buttons */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 10px; border-radius: var(--radius); font-size: 11px; font-weight: 600; cursor: pointer; border: none; transition: all 0.12s; width: 100%; }
+    .btn-primary { background: var(--primary); color: #ffffff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--bg-subtle); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover { background: #f1f5f9; }
+    .btn-outline-purple { background: #faf5ff; color: #7c3aed; border: 1px solid #ddd6fe; }
+    .btn-outline-purple:hover { background: #f3e8ff; }
+    .btn-row { display: flex; gap: 6px; margin-top: 6px; }
+
+    /* Live Bridge Card */
+    .live-card { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: var(--radius); padding: 6px 8px; font-size: 10.5px; color: #166534; display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .live-card.offline { background: var(--bg-subtle); border-color: var(--border); color: var(--text-muted); }
+
+    /* Status Banner */
+    .banner { padding: 6px 8px; border-radius: var(--radius); font-size: 10.5px; margin-top: 8px; display: none; word-break: break-word; line-height: 1.35; }
+    .banner.success { background: var(--success-bg); color: var(--success-text); border: 1px solid var(--success-border); }
+    .banner.error { background: var(--error-bg); color: var(--error-text); border: 1px solid var(--error-border); }
+
+    /* Details Toggle */
+    details { margin-top: 6px; font-size: 10.5px; }
+    details summary { color: var(--primary); cursor: pointer; font-weight: 500; outline: none; user-select: none; padding: 2px 0; }
+    details[open] summary { margin-bottom: 5px; }
+
+    /* Stat Box */
+    .stat-box { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; margin-top: 6px; font-size: 10.5px; }
+    .stat-row { display: flex; justify-content: space-between; margin-bottom: 2px; }
+    .stat-val { font-weight: 700; color: var(--text); }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <div class="header">
+    <div class="logo">
+      <span>📐</span>
+      <span>ASCII to Figma</span>
+    </div>
+    <div id="bridgeBadge" class="bridge-pill disconnected" onclick="connectLiveBridge()" title="Bấm để thử kết nối lại Live Bridge (localhost:4848)">
+      <span class="dot"></span>
+      <span id="bridgeText">Bridge: Disconnected</span>
+    </div>
+  </div>
+
+  <!-- Tabs Navigation -->
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('tab-assemble')">⚡ Lắp Ráp Layout</button>
+    <button class="tab-btn" onclick="switchTab('tab-scan')">🔍 Quét UI Kit</button>
+  </div>
+
+  <!-- TAB 1: ASSEMBLER (Mặc định) -->
+  <div id="tab-assemble" class="tab-content active">
+    <!-- Live Bridge Auto State -->
+    <div id="liveStatusCard" class="live-card offline">
+      <span>📡</span>
+      <span id="liveStatusText">Live Bridge chưa kết nối. Đang tìm server...</span>
+    </div>
+
+    <!-- Quick Paste & Assemble -->
+    <button class="btn btn-primary" onclick="pasteFromClipboard()">
+      📋 Dán từ Clipboard & Dựng
+    </button>
+
+    <div class="btn-row">
+      <button class="btn btn-outline-purple" onclick="linkScreenColors()" title="Ánh xạ màu raw sang Paint Styles của Library">
+        🎨 Chuẩn Hóa Màu
+      </button>
+    </div>
+
+    <!-- Collapsible Manual Input -->
+    <details id="manualDetails" ontoggle="onToggleManual(this.open)">
+      <summary>Hoặc nhập JSON thủ công...</summary>
+      <div class="form-group" style="margin-top: 4px;">
+        <textarea id="assembleInput" class="textarea" placeholder='{"version":"2.0", "screen":{...}, "layout":{...}}'></textarea>
+      </div>
+      <button class="btn btn-secondary" onclick="assembleManual()">⚡ Lắp Ráp JSON Này</button>
+    </details>
+
+    <div id="assembleBanner" class="banner"></div>
+  </div>
+
+  <!-- TAB 2: SCANNER -->
+  <div id="tab-scan" class="tab-content">
+    <div class="form-group">
+      <label class="label">Phạm vi Quét:</label>
+      <select id="scanScope" class="select">
+        <option value="all" selected>Toàn Bộ File (Tất Cả Pages)</option>
+        <option value="page">Chỉ Trang Hiện Tại (Current Page)</option>
+        <option value="selection">Chỉ Layer Đang Chọn (Selection)</option>
+      </select>
+    </div>
+
+    <button class="btn btn-primary" onclick="scanUiKit()">🔍 Quét & Cập Nhật Registry</button>
+
+    <div id="scanResult" class="stat-box" style="display: none;">
+      <div class="stat-row">
+        <span>Tổng Components:</span>
+        <span id="statCount" class="stat-val">0</span>
+      </div>
+      <div class="stat-row">
+        <span>Số trang (pages):</span>
+        <span id="statPages" class="stat-val">0</span>
+      </div>
+      <div class="btn-row" style="margin-top: 6px;">
+        <button class="btn btn-secondary" style="flex: 1; font-size: 10px;" onclick="copyCompactSummary()">
+          📋 Copy Rút Gọn
+        </button>
+        <button class="btn btn-secondary" style="flex: 1; font-size: 10px;" onclick="downloadRegistryFile()">
+          💾 Tải JSON
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentRegistry = null;
+
+    function resizePlugin(height) {
+      parent.postMessage({ pluginMessage: { type: 'resize', width: 330, height: height } }, '*');
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+      document.getElementById(tabId).classList.add('active');
+      event.target.classList.add('active');
+
+      if (tabId === 'tab-assemble') {
+        const isOpen = document.getElementById('manualDetails').open;
+        resizePlugin(isOpen ? 440 : 320);
+      } else {
+        resizePlugin(330);
+      }
+    }
+
+    function onToggleManual(isOpen) {
+      resizePlugin(isOpen ? 440 : 320);
+    }
+
+    async function pasteFromClipboard() {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          const payload = JSON.parse(text.trim());
+          document.getElementById('assembleInput').value = text.trim();
+          showBanner(`⚡ Nhận JSON từ Clipboard! Đang dựng layout...`, true);
+          parent.postMessage({ pluginMessage: { type: 'assemble-layout', payload } }, '*');
+          return;
+        }
+      } catch (err) {
+        // Fallback mở ô nhập tay
+        const details = document.getElementById('manualDetails');
+        details.open = true;
+        document.getElementById('assembleInput').focus();
+        showBanner('Nhấn Cmd+V để dán JSON vào ô bên dưới rồi bấm Lắp Ráp.', true);
+      }
+    }
+
+    function assembleManual() {
+      const text = document.getElementById('assembleInput').value.trim();
+      if (!text) {
+        showBanner('Vui lòng dán JSON payload!', false);
+        return;
+      }
+      try {
+        const payload = JSON.parse(text);
+        showBanner('⚡ Đang xử lý lắp ráp...', true);
+        parent.postMessage({ pluginMessage: { type: 'assemble-layout', payload } }, '*');
+      } catch (e) {
+        showBanner('Lỗi cú pháp JSON: ' + e.message, false);
+      }
+    }
+
+    function linkScreenColors() {
+      showBanner('🎨 Đang quét và ánh xạ màu sang Paint Styles...', true);
+      parent.postMessage({ pluginMessage: { type: 'link-colors' } }, '*');
+    }
+
+    function scanUiKit() {
+      const scope = document.getElementById('scanScope').value;
+      showBanner('🔍 Đang quét Components...', true);
+      parent.postMessage({ pluginMessage: { type: 'scan-ui-kit', options: { scope } } }, '*');
+    }
+
+    function showBanner(msg, isSuccess) {
+      const b = document.getElementById('assembleBanner');
+      b.style.display = 'block';
+      b.className = 'banner ' + (isSuccess ? 'success' : 'error');
+      b.innerText = msg;
+    }
+
+    function generateCompactSummary(registry) {
+      if (!registry || !registry.components) return "";
+      const lines = ["# DANH SÁCH UI KIT COMPONENTS (Dùng để dựng ASCII UI):"];
+      for (const [name, info] of Object.entries(registry.components)) {
+        let line = `- ${name}`;
+        const parts = [];
+        if (info.pageName) parts.push(`Page: ${info.pageName}`);
+        if (info.variants && Object.keys(info.variants).length > 0) {
+          const varDesc = Object.entries(info.variants)
+            .map(([k, vals]) => `${k}: ${vals.slice(0, 3).join('/')}`)
+            .join(', ');
+          parts.push(`Variants: [${varDesc}]`);
+        }
+        if (info.exposedProps && info.exposedProps.length > 0) {
+          parts.push(`Props: [${info.exposedProps.join(', ')}]`);
+        }
+        if (parts.length > 0) line += ` (${parts.join(' | ')})`;
+        lines.push(line);
+      }
+      return lines.join("\n");
+    }
+
+    function copyCompactSummary() {
+      if (!currentRegistry) return;
+      const text = generateCompactSummary(currentRegistry);
+      navigator.clipboard.writeText(text).then(() => {
+        showBanner('⚡ Đã copy Bản Rút Gọn vào clipboard!', true);
+      }).catch(() => {
+        showBanner('Không thể copy tự động, vui lòng thử lại.', false);
+      });
+    }
+
+    function downloadRegistryFile() {
+      if (!currentRegistry) return;
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(currentRegistry, null, 2));
+      const a = document.createElement('a');
+      a.setAttribute("href", dataStr);
+      a.setAttribute("download", "ui-kit-registry.json");
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showBanner('💾 Đã tải tệp ui-kit-registry.json!', true);
+    }
+
+    // ------------------------------------------------------------------------
+    // Message listener from Figma Plugin Controller
+    // ------------------------------------------------------------------------
+    window.onmessage = (event) => {
+      const msg = event.data.pluginMessage;
+      if (!msg) return;
+
+      if (msg.type === 'ui-kit-scanned') {
+        currentRegistry = msg.registry;
+        document.getElementById('scanResult').style.display = 'block';
+        document.getElementById('statCount').innerText = msg.count + " components";
+        document.getElementById('statPages').innerText = (msg.pagesCount || 1) + " trang";
+        showBanner(`✅ Đã quét xong ${msg.count} components!`, true);
+
+        // Auto-sync registry to Live Bridge
+        try {
+          fetch("http://localhost:4848/registry", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg.registry)
+          }).then(res => res.json()).then(resData => {
+            if (resData.success) {
+              console.log("[Bridge] 💾 Đã tự động lưu ui-kit-registry.json:", resData.count);
+            }
+          }).catch(() => {});
+        } catch (e) {}
+      } else if (msg.type === 'assemble-progress') {
+        showBanner(`⚡ Lắp ráp ${msg.current}/${msg.total}: ${msg.componentName}...`, true);
+      } else if (msg.type === 'assemble-complete') {
+        if (msg.success) {
+          showBanner(`✅ Thành công! Đã dựng "${msg.screenName}" (${msg.totalInstances} components).`, true);
+        } else {
+          showBanner('❌ Lỗi lắp ráp: ' + msg.error, false);
+        }
+
+        try {
+          fetch("http://localhost:4848/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(msg)
+          }).catch(() => {});
+        } catch (e) {}
+      } else if (msg.type === 'link-colors-complete') {
+        if (msg.success) {
+          showBanner(`🎨 Đã liên kết ${msg.updatedCount} layer sang Paint Style trên "${msg.nodeName}"!`, true);
+        } else {
+          showBanner('❌ Lỗi liên kết màu: ' + msg.error, false);
+        }
+      }
+    };
+
+    // ------------------------------------------------------------------------
+    // Live Bridge Client: Real-time SSE Connection (localhost:4848)
+    // ------------------------------------------------------------------------
+    let bridgeSource = null;
+    let reconnectTimer = null;
+
+    function setBridgeStatus(isConnected, text) {
+      const badge = document.getElementById('bridgeBadge');
+      const bridgeText = document.getElementById('bridgeText');
+      const card = document.getElementById('liveStatusCard');
+      const liveText = document.getElementById('liveStatusText');
+
+      if (isConnected) {
+        badge.className = "bridge-pill connected";
+        bridgeText.innerText = "Live: OK";
+        card.className = "live-card";
+        liveText.innerText = "🟢 Sẵn sàng nhận lệnh & tự động dựng từ AI Agent.";
+      } else {
+        badge.className = "bridge-pill disconnected";
+        bridgeText.innerText = "Live: Off";
+        card.className = "live-card offline";
+        liveText.innerText = text || "Live Bridge chưa kết nối (Click để thử lại).";
+      }
+    }
+
+    function connectLiveBridge() {
+      if (bridgeSource) {
+        try { bridgeSource.close(); } catch (e) {}
+      }
+
+      setBridgeStatus(false, "Đang kết nối localhost:4848...");
+
+      try {
+        bridgeSource = new EventSource("http://localhost:4848/events");
+
+        bridgeSource.onopen = () => {
+          setBridgeStatus(true);
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+        };
+
+        bridgeSource.addEventListener("connected", () => {
+          setBridgeStatus(true);
+        });
+
+        bridgeSource.addEventListener("assemble-layout", (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            showBanner(`⚡ Nhận layout "${payload.screen?.name || 'Screen'}" từ AI Agent! Đang lắp ráp...`, true);
+            parent.postMessage({ pluginMessage: { type: 'assemble-layout', payload } }, '*');
+          } catch (err) {
+            showBanner("Lỗi xử lý payload: " + err.message, false);
+          }
+        });
+
+        bridgeSource.addEventListener("scan-ui-kit", (e) => {
+          try {
+            const opts = e.data ? JSON.parse(e.data) : { scope: "all" };
+            showBanner(`🔍 Đang quét UI Kit theo yêu cầu Agent...`, true);
+            parent.postMessage({ pluginMessage: { type: 'scan-ui-kit', options: opts } }, '*');
+          } catch (err) {}
+        });
+
+        bridgeSource.onerror = () => {
+          setBridgeStatus(false);
+          try { bridgeSource.close(); } catch (e) {}
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(connectLiveBridge, 5000);
+          }
+        };
+      } catch (err) {
+        setBridgeStatus(false);
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(connectLiveBridge, 5000);
+        }
+      }
+    }
+
+    // Auto-connect
+    setTimeout(connectLiveBridge, 300);
+  </script>
+</body>
+</html>

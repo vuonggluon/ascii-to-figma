@@ -1,0 +1,13 @@
++---------------------------------------------------------------------------------+
+|  [Navbar: BrandName: Orca Analytics | UserEmail: alex@example.com]              |
++---------------------------------------------------------------------------------+
+|                                                                                 |
+|  [StatCard: Title: Doanh thu | Value: $124,592 | Subtitle: +12.5% vs last m]    |
+|  [StatCard: Title: Người dùng mới | Value: 14,290 | Subtitle: +4.1% vs last m]  |
+|  [StatCard: Title: Tỷ lệ chuyển đổi | Value: 3.84% | Subtitle: -0.2% vs lm]     |
+|                                                                                 |
+|  [ChartCard: ChartTitle: Doanh số 12 tháng qua | TimeRange: Năm 2026]           |
+|  [RecentActivity: HeaderTitle: Lịch sử giao dịch gần đây]                       |
+|                                                                                 |
+|  [Button: Label: Xuất Báo Cáo CSV]             [Button: Label: Thêm Giao Dịch]  |
++---------------------------------------------------------------------------------+

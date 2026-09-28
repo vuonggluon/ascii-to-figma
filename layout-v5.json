@@ -1,0 +1,364 @@
+{
+  "version": "1.0",
+  "engine": "ascii-figma-assembler",
+  "screen": {
+    "name": "Finance Dashboard 1440 - High Fidelity",
+    "targetNodeId": "14668:4092",
+    "width": 1440,
+    "height": 960,
+    "bg": "#F8FAFC",
+    "layoutMode": "NONE"
+  },
+  "instances": [
+    {
+      "componentName": "Sidebar",
+      "isFallback": true,
+      "x": 0,
+      "y": 0,
+      "width": 240,
+      "height": 960,
+      "properties": {
+        "BrandName": "VOIT Finance",
+        "Tagline": "Tài chính số",
+        "UserName": "Vương Nguyễn",
+        "UserRole": "VIP Investor"
+      }
+    },
+    {
+      "componentName": "Material bg",
+      "componentKey": "bf336f7261c83d209a6d17e4cf1ea2b20d43ac6e",
+      "nodeId": "8362:71183",
+      "x": 240,
+      "y": 0,
+      "width": 1200,
+      "height": 72
+    },
+    {
+      "componentName": "Search field",
+      "componentKey": "76606a9d58ff257b2aeed33ad6a2543dff5f3e24",
+      "nodeId": "14590:63496",
+      "x": 270,
+      "y": 16,
+      "width": 360,
+      "height": 40
+    },
+    {
+      "componentName": "Avatar",
+      "componentKey": "665f046ec52902096caba7b4d4f757d537a23183",
+      "nodeId": "14404:5706",
+      "x": 1360,
+      "y": 16,
+      "width": 40,
+      "height": 40,
+      "properties": {
+        "Size": "40"
+      }
+    },
+    {
+      "componentName": "Segmented Control",
+      "componentKey": "fcea9471b1c13bc4ee46e42f22b35596f67321bd",
+      "nodeId": "14416:214510",
+      "x": 270,
+      "y": 92,
+      "width": 380,
+      "height": 40,
+      "properties": {
+        "Segments": "4",
+        "Selected": "1 Tháng"
+      }
+    },
+    {
+      "componentName": "ActionButton",
+      "isFallback": true,
+      "x": 1118,
+      "y": 92,
+      "width": 120,
+      "height": 40,
+      "properties": {
+        "label": "Xuất CSV",
+        "variant": "secondary"
+      }
+    },
+    {
+      "componentName": "ActionButton",
+      "isFallback": true,
+      "x": 1258,
+      "y": 92,
+      "width": 142,
+      "height": 40,
+      "properties": {
+        "label": "+ Chuyển Tiền",
+        "variant": "primary",
+        "bg": "#004DFF"
+      }
+    },
+    {
+      "componentName": "StatCard",
+      "isFallback": true,
+      "x": 270,
+      "y": 154,
+      "width": 268,
+      "height": 125,
+      "properties": {
+        "Title": "Tổng Số Dư Khả Dụng",
+        "Value": "$128,450.00",
+        "Subtitle": "+14.2% so với tháng trước"
+      }
+    },
+    {
+      "componentName": "StatCard",
+      "isFallback": true,
+      "x": 560,
+      "y": 154,
+      "width": 268,
+      "height": 125,
+      "properties": {
+        "Title": "Tổng Thu Nhập Tháng",
+        "Value": "$24,800.00",
+        "Subtitle": "+8.5% so với tháng trước"
+      }
+    },
+    {
+      "componentName": "StatCard",
+      "isFallback": true,
+      "x": 850,
+      "y": 154,
+      "width": 268,
+      "height": 125,
+      "properties": {
+        "Title": "Tổng Chi Tiêu Tháng",
+        "Value": "$9,420.00",
+        "Subtitle": "-3.2% so với kế hoạch"
+      }
+    },
+    {
+      "componentName": "StatCard",
+      "isFallback": true,
+      "x": 1140,
+      "y": 154,
+      "width": 268,
+      "height": 125,
+      "properties": {
+        "Title": "Tiết Kiệm Tích Lũy",
+        "Value": "$15,380.00",
+        "Subtitle": "+12.1% tỷ suất sinh lời"
+      }
+    },
+    {
+      "componentName": "Material bg",
+      "componentKey": "bf336f7261c83d209a6d17e4cf1ea2b20d43ac6e",
+      "nodeId": "8362:71183",
+      "x": 270,
+      "y": 300,
+      "width": 730,
+      "height": 340
+    },
+    {
+      "componentName": "Card header",
+      "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+      "nodeId": "14416:164112",
+      "x": 290,
+      "y": 315,
+      "width": 690,
+      "height": 45,
+      "properties": {
+        "Title text": "Biểu Đồ Dòng Tiền & Tăng Trưởng",
+        "Subtitle text": "Dữ liệu cập nhật theo thời gian thực"
+      }
+    },
+    {
+      "componentName": "_Chart Grid Base",
+      "componentKey": "905fe4381fcba78eefb2ef4778d052beab736561",
+      "nodeId": "14556:44230",
+      "x": 295,
+      "y": 380,
+      "width": 680,
+      "height": 230
+    },
+    {
+      "componentName": "Material bg",
+      "componentKey": "bf336f7261c83d209a6d17e4cf1ea2b20d43ac6e",
+      "nodeId": "8362:71183",
+      "x": 1020,
+      "y": 300,
+      "width": 390,
+      "height": 340
+    },
+    {
+      "componentName": "Card header",
+      "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+      "nodeId": "14416:164112",
+      "x": 1040,
+      "y": 315,
+      "width": 350,
+      "height": 45,
+      "properties": {
+        "Title text": "Phân Bổ Tài Sản",
+        "Subtitle text": "Tỷ trọng danh mục đầu tư"
+      }
+    },
+    {
+      "componentName": "Pie Chart",
+      "componentKey": "26d60a1458e2354e3863481232822a10626b9117",
+      "nodeId": "14556:44283",
+      "x": 1075,
+      "y": 375,
+      "width": 280,
+      "height": 180
+    },
+    {
+      "componentName": "ChartLegend",
+      "isFallback": true,
+      "x": 1040,
+      "y": 570,
+      "width": 350,
+      "height": 55,
+      "properties": {
+        "items": [
+          { "label": "Cổ phiếu Mỹ & VN", "value": "45%", "color": "#004DFF" },
+          { "label": "Trái phiếu chính phủ", "value": "30%", "color": "#00C2FF" },
+          { "label": "Bất động sản", "value": "15%", "color": "#10B981" },
+          { "label": "Tiền mặt & gửi tiết kiệm", "value": "10%", "color": "#F59E0B" }
+        ]
+      }
+    },
+    {
+      "componentName": "Material bg",
+      "componentKey": "bf336f7261c83d209a6d17e4cf1ea2b20d43ac6e",
+      "nodeId": "8362:71183",
+      "x": 270,
+      "y": 660,
+      "width": 730,
+      "height": 270
+    },
+    {
+      "componentName": "Card header",
+      "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+      "nodeId": "14416:164112",
+      "x": 290,
+      "y": 675,
+      "width": 690,
+      "height": 45,
+      "properties": {
+        "Title text": "Lịch Sử Giao Dịch Gần Đây",
+        "Subtitle text": "4 giao dịch mới nhất"
+      }
+    },
+    {
+      "componentName": "TransactionRow",
+      "isFallback": true,
+      "x": 295,
+      "y": 725,
+      "width": 680,
+      "height": 48,
+      "properties": {
+        "merchant": "Apple Store & Services",
+        "date": "Hôm nay, 14:32",
+        "category": "Dịch vụ công nghệ",
+        "amount": "-$149.00",
+        "isIncome": false,
+        "iconBg": "#F3F4F6"
+      }
+    },
+    {
+      "componentName": "TransactionRow",
+      "isFallback": true,
+      "x": 295,
+      "y": 775,
+      "width": 680,
+      "height": 48,
+      "properties": {
+        "merchant": "Công ty Cổ phần VOIT",
+        "date": "Hôm nay, 09:15",
+        "category": "Lương & Cổ tức Q3",
+        "amount": "+$5,200.00",
+        "isIncome": true,
+        "iconBg": "#ECFDF5"
+      }
+    },
+    {
+      "componentName": "TransactionRow",
+      "isFallback": true,
+      "x": 295,
+      "y": 825,
+      "width": 680,
+      "height": 48,
+      "properties": {
+        "merchant": "Grab Transportation",
+        "date": "Hôm qua, 18:40",
+        "category": "Di chuyển & Đi lại",
+        "amount": "-$18.50",
+        "isIncome": false,
+        "iconBg": "#F3F4F6"
+      }
+    },
+    {
+      "componentName": "TransactionRow",
+      "isFallback": true,
+      "x": 295,
+      "y": 875,
+      "width": 680,
+      "height": 48,
+      "properties": {
+        "merchant": "Starbucks Reserve Coffee",
+        "date": "Hôm qua, 08:20",
+        "category": "Ẩm thực & Đồ uống",
+        "amount": "-$5.75",
+        "isIncome": false,
+        "iconBg": "#F3F4F6"
+      }
+    },
+    {
+      "componentName": "Material bg",
+      "componentKey": "bf336f7261c83d209a6d17e4cf1ea2b20d43ac6e",
+      "nodeId": "8362:71183",
+      "x": 1020,
+      "y": 660,
+      "width": 390,
+      "height": 270
+    },
+    {
+      "componentName": "Card header",
+      "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+      "nodeId": "14416:164112",
+      "x": 1040,
+      "y": 675,
+      "width": 350,
+      "height": 45,
+      "properties": {
+        "Title text": "Phương Thức Thanh Toán",
+        "Subtitle text": "Thẻ đã liên kết"
+      }
+    },
+    {
+      "componentName": "Payment method",
+      "componentKey": "0db99e8a8b13d3957eb653457db2d3648a587d60",
+      "nodeId": "14416:187712",
+      "x": 1040,
+      "y": 730,
+      "width": 350,
+      "height": 65
+    },
+    {
+      "componentName": "Payment method",
+      "componentKey": "0db99e8a8b13d3957eb653457db2d3648a587d60",
+      "nodeId": "14416:187712",
+      "x": 1040,
+      "y": 805,
+      "width": 350,
+      "height": 65
+    },
+    {
+      "componentName": "ActionButton",
+      "isFallback": true,
+      "x": 1040,
+      "y": 875,
+      "width": 350,
+      "height": 40,
+      "properties": {
+        "label": "+ Thêm Thẻ Mới",
+        "variant": "outline"
+      }
+    }
+  ]
+}

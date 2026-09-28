@@ -1,0 +1,16 @@
+{
+  "name": "ASCII to Figma - UI Kit Assembler",
+  "id": "ascii-to-figma-assembler",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": [
+    "figma"
+  ],
+  "networkAccess": {
+    "allowedDomains": [
+      "*"
+    ],
+    "reasoning": "Connect to local AI Agent Live Bridge on localhost"
+  }
+}

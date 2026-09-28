@@ -1,0 +1,396 @@
+{
+  "version": "2.0",
+  "engine": "bottom-up-autolayout",
+  "screen": {
+    "name": "Finance Dashboard 1440 - High Fidelity",
+    "targetNodeId": "14668:4092",
+    "width": 1440,
+    "height": 1040,
+    "bg": "#F8FAFC",
+    "layoutMode": "HORIZONTAL",
+    "gap": 0
+  },
+  "layout": {
+    "type": "SCREEN",
+    "direction": "HORIZONTAL",
+    "children": [
+      {
+        "componentName": "Sidebar",
+        "isFallback": true,
+        "sizing": {
+          "horizontal": "FIXED",
+          "width": 240,
+          "vertical": "FILL"
+        },
+        "properties": {
+          "BrandName": "VOIT Finance",
+          "Tagline": "Tài chính số",
+          "UserName": "Vương Nguyễn",
+          "UserRole": "VIP Investor"
+        }
+      },
+      {
+        "type": "CONTAINER",
+        "name": "Main Content",
+        "direction": "VERTICAL",
+        "gap": 20,
+        "padding": [0, 32, 32, 30],
+        "sizing": {
+          "horizontal": "FILL",
+          "vertical": "FILL"
+        },
+        "children": [
+          {
+            "type": "ROW",
+            "name": "Top Navbar",
+            "gap": 16,
+            "padding": [16, 0, 16, 0],
+            "alignItems": "CENTER",
+            "justifyContent": "SPACE_BETWEEN",
+            "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+            "children": [
+              {
+                "componentName": "Search field",
+                "componentKey": "76606a9d58ff257b2aeed33ad6a2543dff5f3e24",
+                "nodeId": "14590:63496",
+                "sizing": { "horizontal": "FIXED", "width": 360, "vertical": "FIXED", "height": 40 }
+              },
+              {
+                "componentName": "Avatar",
+                "componentKey": "665f046ec52902096caba7b4d4f757d537a23183",
+                "nodeId": "14404:5706",
+                "sizing": { "horizontal": "FIXED", "width": 40, "vertical": "FIXED", "height": 40 },
+                "properties": { "Size": "40" }
+              }
+            ]
+          },
+          {
+            "type": "ROW",
+            "name": "Subheader Action Row",
+            "gap": 12,
+            "alignItems": "CENTER",
+            "justifyContent": "SPACE_BETWEEN",
+            "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+            "children": [
+              {
+                "componentName": "Segmented Control",
+                "componentKey": "fcea9471b1c13bc4ee46e42f22b35596f67321bd",
+                "nodeId": "14416:214510",
+                "width": 430,
+                "sizing": { "horizontal": "FIXED", "width": 430, "vertical": "HUG" },
+                "properties": {
+                  "Type": "Primary",
+                  "Style": "Light",
+                  "Active button": "1"
+                },
+                "labels": ["Tất cả", "Tuần này", "Tháng này", "Quý 3", "Năm 2026"]
+              },
+              {
+                "type": "ROW",
+                "name": "Action Buttons Group",
+                "gap": 12,
+                "alignItems": "CENTER",
+                "sizing": { "horizontal": "HUG", "vertical": "HUG" },
+                "children": [
+                  {
+                    "componentName": "Secondary Button",
+                    "componentKey": "1b9541c2be4d020c1bdde8c15639d5e694cd0857",
+                    "nodeId": "14411:134169",
+                    "sizing": { "horizontal": "HUG", "vertical": "HUG" },
+                    "properties": {
+                      "Style": "Light",
+                      "Size": "Medium",
+                      "label": "Xuất CSV",
+                      "Icon Leading": false,
+                      "Icon Trailing": false
+                    }
+                  },
+                  {
+                    "componentName": "Primary Button",
+                    "componentKey": "19aa4c96f42111070d18a8ae887a97c5d481e7d0",
+                    "nodeId": "14411:134670",
+                    "sizing": { "horizontal": "HUG", "vertical": "HUG" },
+                    "properties": {
+                      "Style": "Fill",
+                      "Size": "Medium",
+                      "label": "Chuyển Tiền",
+                      "Icon Leading": true,
+                      "Icon Trailing": false,
+                      "icon": "add"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "ROW",
+            "name": "StatCards Grid",
+            "gap": 20,
+            "alignItems": "CENTER",
+            "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+            "children": [
+              {
+                "componentName": "StatCard",
+                "isFallback": true,
+                "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                "properties": {
+                  "Title": "Tổng Số Dư Khả Dụng",
+                  "Value": "$128,450.00",
+                  "Subtitle": "+14.2% so với tháng trước"
+                }
+              },
+              {
+                "componentName": "StatCard",
+                "isFallback": true,
+                "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                "properties": {
+                  "Title": "Tổng Thu Nhập Tháng",
+                  "Value": "$24,800.00",
+                  "Subtitle": "+8.5% so với tháng trước"
+                }
+              },
+              {
+                "componentName": "StatCard",
+                "isFallback": true,
+                "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                "properties": {
+                  "Title": "Tổng Chi Tiêu Tháng",
+                  "Value": "$9,420.00",
+                  "Subtitle": "-3.2% so với kế hoạch"
+                }
+              },
+              {
+                "componentName": "StatCard",
+                "isFallback": true,
+                "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                "properties": {
+                  "Title": "Tiết Kiệm Tích Lũy",
+                  "Value": "$15,380.00",
+                  "Subtitle": "+12.1% tỷ suất sinh lời"
+                }
+              }
+            ]
+          },
+          {
+            "type": "ROW",
+            "name": "Charts Section",
+            "gap": 20,
+            "alignItems": "STRETCH",
+            "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+            "children": [
+              {
+                "type": "CONTAINER",
+                "name": "Cash Flow Card",
+                "direction": "VERTICAL",
+                "padding": [16, 20, 16, 20],
+                "gap": 12,
+                "bg": "#FFFFFF",
+                "cornerRadius": 16,
+                "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 420 },
+                "children": [
+                  {
+                    "componentName": "Card header",
+                    "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+                    "nodeId": "14416:164112",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 45 },
+                    "properties": {
+                      "Title text": "Biểu Đồ Dòng Tiền & Tăng Trưởng",
+                      "Subtitle text": "Dữ liệu cập nhật theo thời gian thực"
+                    }
+                  },
+                  {
+                    "componentName": "_Chart Grid Base",
+                    "componentKey": "905fe4381fcba78eefb2ef4778d052beab736561",
+                    "nodeId": "14556:44230",
+                    "sizing": { "horizontal": "FILL", "vertical": "FILL" }
+                  }
+                ]
+              },
+              {
+                "type": "CONTAINER",
+                "name": "Asset Allocation Card",
+                "direction": "VERTICAL",
+                "alignItems": "CENTER",
+                "padding": [16, 20, 16, 20],
+                "gap": 10,
+                "bg": "#FFFFFF",
+                "cornerRadius": 16,
+                "sizing": { "horizontal": "FIXED", "width": 390, "vertical": "FIXED", "height": 420 },
+                "children": [
+                  {
+                    "componentName": "Card header",
+                    "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+                    "nodeId": "14416:164112",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 45 },
+                    "properties": {
+                      "Title text": "Phân Bổ Tài Sản",
+                      "Subtitle text": "Tỷ trọng danh mục đầu tư"
+                    }
+                  },
+                  {
+                    "componentName": "Pie Chart",
+                    "componentKey": "1d0f7d23d91de135a67779f39669297bf9e2966f",
+                    "nodeId": "14556:45618",
+                    "width": 267,
+                    "height": 252,
+                    "sizing": { "horizontal": "FIXED", "width": 267, "vertical": "FIXED", "height": 252 },
+                    "properties": {
+                      "Type": "Donut",
+                      "Semi-Pie Chart": "False",
+                      "Label": true
+                    }
+                  },
+                  {
+                    "componentName": "ChartLegend",
+                    "isFallback": true,
+                    "sizing": { "horizontal": "FILL", "vertical": "FILL" },
+                    "properties": {
+                      "items": [
+                        { "label": "Cổ phiếu Mỹ & VN", "value": "45%", "color": "#004DFF" },
+                        { "label": "Trái phiếu CP", "value": "30%", "color": "#00C2FF" },
+                        { "label": "Bất động sản", "value": "15%", "color": "#10B981" },
+                        { "label": "Tiền mặt & gửi TK", "value": "10%", "color": "#F59E0B" }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "ROW",
+            "name": "Transactions and Payments Section",
+            "gap": 20,
+            "alignItems": "STRETCH",
+            "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+            "children": [
+              {
+                "type": "CONTAINER",
+                "name": "Transactions Card",
+                "direction": "VERTICAL",
+                "padding": [16, 20, 16, 20],
+                "gap": 8,
+                "bg": "#FFFFFF",
+                "cornerRadius": 16,
+                "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                "children": [
+                  {
+                    "componentName": "Card header",
+                    "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+                    "nodeId": "14416:164112",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 45 },
+                    "properties": {
+                      "Title text": "Lịch Sử Giao Dịch Gần Đây",
+                      "Subtitle text": "4 giao dịch mới nhất"
+                    }
+                  },
+                  {
+                    "componentName": "TransactionRow",
+                    "isFallback": true,
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 48 },
+                    "properties": {
+                      "merchant": "Apple Store & Services",
+                      "date": "Hôm nay, 14:32",
+                      "category": "Dịch vụ công nghệ",
+                      "amount": "-$149.00",
+                      "isIncome": false,
+                      "iconBg": "#F3F4F6"
+                    }
+                  },
+                  {
+                    "componentName": "TransactionRow",
+                    "isFallback": true,
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 48 },
+                    "properties": {
+                      "merchant": "Công ty Cổ phần VOIT",
+                      "date": "Hôm nay, 09:15",
+                      "category": "Lương & Cổ tức Q3",
+                      "amount": "+$5,200.00",
+                      "isIncome": true,
+                      "iconBg": "#ECFDF5"
+                    }
+                  },
+                  {
+                    "componentName": "TransactionRow",
+                    "isFallback": true,
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 48 },
+                    "properties": {
+                      "merchant": "Grab Transportation",
+                      "date": "Hôm qua, 18:40",
+                      "category": "Di chuyển & Đi lại",
+                      "amount": "-$18.50",
+                      "isIncome": false,
+                      "iconBg": "#F3F4F6"
+                    }
+                  },
+                  {
+                    "componentName": "TransactionRow",
+                    "isFallback": true,
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 48 },
+                    "properties": {
+                      "merchant": "Starbucks Reserve Coffee",
+                      "date": "Hôm qua, 08:20",
+                      "category": "Ẩm thực & Đồ uống",
+                      "amount": "-$5.75",
+                      "isIncome": false,
+                      "iconBg": "#F3F4F6"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "CONTAINER",
+                "name": "Payment Methods Card",
+                "direction": "VERTICAL",
+                "padding": [16, 20, 16, 20],
+                "gap": 10,
+                "bg": "#FFFFFF",
+                "cornerRadius": 16,
+                "sizing": { "horizontal": "FIXED", "width": 390, "vertical": "HUG" },
+                "children": [
+                  {
+                    "componentName": "Card header",
+                    "componentKey": "d13e8ea0283c74384c79873d6ebefbaae132f81a",
+                    "nodeId": "14416:164112",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 45 },
+                    "properties": {
+                      "Title text": "Phương Thức Thanh Toán",
+                      "Subtitle text": "Thẻ đã liên kết"
+                    }
+                  },
+                  {
+                    "componentName": "Payment method",
+                    "componentKey": "0db99e8a8b13d3957eb653457db2d3648a587d60",
+                    "nodeId": "14416:187712",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 65 }
+                  },
+                  {
+                    "componentName": "Payment method",
+                    "componentKey": "0db99e8a8b13d3957eb653457db2d3648a587d60",
+                    "nodeId": "14416:187712",
+                    "sizing": { "horizontal": "FILL", "vertical": "FIXED", "height": 65 }
+                  },
+                  {
+                    "componentName": "Secondary Button",
+                    "componentKey": "1b9541c2be4d020c1bdde8c15639d5e694cd0857",
+                    "nodeId": "14411:134169",
+                    "sizing": { "horizontal": "FILL", "vertical": "HUG" },
+                    "properties": {
+                      "Style": "Light",
+                      "Size": "Medium",
+                      "label": "Thêm Thẻ Mới",
+                      "Icon Leading": true,
+                      "Icon Trailing": false,
+                      "icon": "add"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
