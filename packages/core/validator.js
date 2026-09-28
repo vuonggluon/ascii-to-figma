@@ -128,6 +128,9 @@ function validateContainerProps(spec, path, report) {
   validatePadding(spec.padding, path, report);
   validateColor(spec.bg, `${path}.bg`, report);
   validateColor(spec.strokeColor, `${path}.strokeColor`, report);
+  if (spec.clipsContent !== undefined && typeof spec.clipsContent !== "boolean") {
+    report.error(`${path}.clipsContent phải là true/false`);
+  }
 }
 
 const REMOVED_TEXT_FIELDS = ["textOverrides", "labels", "segments"];

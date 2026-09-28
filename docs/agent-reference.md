@@ -39,7 +39,7 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
    {"type":"ROW","gap":16,"children":[{"componentName":"Card","key":"o1001","properties":{"Title":"Order 1001"}}]}]}}
 ```
 
-- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius`, `strokeColor`, `sizing`, `children`.
+- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius`, `strokeColor`, `clipsContent` (default: only containers with `cornerRadius` clip, so kit cards' outside borders/shadows are not cut), `sizing`, `children`.
 - Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `texts` (`{"<layer path>": "text"}`, see `ascii`), `isFallback: true` (plugin placeholder on purpose).
 - Text: `type: "TEXT"`, `text`, `fontSize`, `fontWeight`, `color`, `textAlign`.
 - Keys without an explicit `key` are derived: `c.<component-slug>.<n>`, `f.<name-slug>.<n>` (`f.<n>` unnamed), `t.<n>` — counted among siblings. `pull --keys` / `preview --keys` show them all.

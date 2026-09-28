@@ -1688,10 +1688,18 @@ function applyAutoLayout(frame, spec, direction, defaultGap) {
 }
 
 // Sets every appearance property explicitly, so an update also clears what the spec no longer has
+// figma.createFrame() clips by default, which cuts the outside strokes / shadows of UI Kit cards
+// touching the frame's edges (padding 0). Layout frames let children draw outside them; only a
+// rounded container clips, so full-bleed children (a table in a card) keep its rounded corners.
+function defaultClipsContent(spec) {
+  return isPositiveNumber(spec.cornerRadius);
+}
+
 function applyFrameAppearance(frame, spec) {
   if (spec.bg) setFillColor(frame, spec.bg, "background");
   else frame.fills = [];
   frame.cornerRadius = isPositiveNumber(spec.cornerRadius) ? spec.cornerRadius : 0;
+  frame.clipsContent = typeof spec.clipsContent === "boolean" ? spec.clipsContent : defaultClipsContent(spec);
   if (spec.strokeColor) {
     setStrokeColor(frame, spec.strokeColor, "border");
     frame.strokeWeight = isPositiveNumber(spec.strokeWeight) ? spec.strokeWeight : 1;
@@ -2198,6 +2206,7 @@ async function serializeNode(node, parent, budget, options) {
       bg: solidHex(node.fills),
       cornerRadius: typeof node.cornerRadius === "number" && node.cornerRadius > 0 ? round2(node.cornerRadius) : undefined,
       strokeColor: solidHex(node.strokes),
+      clipsContent: typeof node.clipsContent === "boolean" && node.clipsContent !== defaultClipsContent(node) ? node.clipsContent : undefined,
       sizing: readSizing(node, parent)
     });
     if (options && options.shallow) return spec;

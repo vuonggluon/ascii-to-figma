@@ -529,6 +529,27 @@ test("texts write layers by path, revert when dropped, and round-trip through pu
   ]);
 });
 
+test("layout frames do not clip their children; rounded cards do; clipsContent overrides and round-trips", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = screenTree([
+    { type: "ROW", key: "metrics", padding: 0, children: [{ componentName: "Avatar" }] },
+    { type: "CONTAINER", key: "card", cornerRadius: 12, bg: "#FFFFFF", children: [{ componentName: "Avatar" }] },
+    { type: "CONTAINER", key: "forced", clipsContent: true, children: [{ componentName: "Avatar" }] }
+  ], { key: "clip-demo" });
+  const result = await plugin.assemble(layout);
+  assert.equal(result.success, true, result.error);
+  const [metrics, card, forced] = byId(mock, result.screenId).children;
+  assert.deepEqual([metrics.clipsContent, card.clipsContent, forced.clipsContent], [false, true, true]);
+
+  const read = await plugin.assemble({ action: "read-screen", key: "clip-demo" });
+  assert.deepEqual(read.layout.layout.children.map(c => c.clipsContent), [undefined, undefined, true], "only the non-default value is written");
+
+  // A frame the engine made before this rule is fixed by the next push
+  metrics.clipsContent = true;
+  await plugin.assemble(layout);
+  assert.equal(metrics.clipsContent, false);
+});
+
 test("list-screens and delete-screen work by key", async () => {
   const { mock, plugin } = designSystem();
   const a = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Màn hình A", key: "screen-a" }));
