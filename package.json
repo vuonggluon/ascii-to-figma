@@ -11,11 +11,14 @@
     "type": "git",
     "url": "git+https://github.com/vuonggluon/ascii-to-figma.git"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node packages/cli/bin/cli.js",
     "bridge": "node packages/core/bridge-server.js",
-    "push": "node scripts/push-layout.js",
-    "test": "node packages/core/test.js",
+    "push": "node packages/cli/bin/cli.js push",
+    "test": "node --test packages/core/tests/*.test.js",
     "demo": "node packages/cli/bin/cli.js compile examples/dashboard.ascii --registry examples/sample-ui-kit-registry.json"
   },
   "keywords": [

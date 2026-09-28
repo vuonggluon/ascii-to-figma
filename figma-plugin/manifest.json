@@ -7,10 +7,14 @@
   "editorType": [
     "figma"
   ],
+  "documentAccess": "dynamic-page",
   "networkAccess": {
     "allowedDomains": [
-      "*"
+      "none"
     ],
-    "reasoning": "Connect to local AI Agent Live Bridge on localhost"
+    "devAllowedDomains": [
+      "http://localhost:4848"
+    ],
+    "reasoning": "Connect to the local AI Agent Live Bridge (localhost:4848) during development"
   }
 }

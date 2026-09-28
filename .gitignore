@@ -28,3 +28,9 @@ figma_snapshots/
 .env
 .env.local
 .env.*.local
+
+# Per-user generated artifacts (UI Kit scan output, debug reports, Live Bridge secret)
+ui-kit-registry*.json
+ui-kit-registry.json.tmp
+inspection-report.json
+.bridge-token

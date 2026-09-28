@@ -1,0 +1,232 @@
+// ============================================================================
+// ASCII-TO-FIGMA CORE: COMMANDS (commands.js)
+// Agent-facing operations used by the CLI. Each returns a small plain object:
+// the agent reads what changed and the warnings, never the whole layout back
+// unless it asks for it (readScreen). Designed to keep tokens low:
+//   - pushAscii: send the ASCII itself (+ small overrides by key) instead of JSON;
+//   - updateNodes: change a few nodes by key instead of re-sending the screen;
+//   - readScreen: ASCII (optionally with every key) or minified JSON;
+//   - searchComponents: a few registry lines instead of the whole kit.
+// ============================================================================
+
+import fs from "node:fs";
+import path from "node:path";
+import { parseAscii } from "./ascii-parser.js";
+import { matchComponent, matchComponents } from "./component-matcher.js";
+import { compileToLayoutV1, compileToLayoutV2 } from "./generator.js";
+import { renderAscii } from "./ascii-renderer.js";
+import { validateLayout } from "./validator.js";
+import { assignKeys } from "./keys.js";
+import { searchRegistry, describeEntry } from "./registry-tools.js";
+import { pushLayoutToBridge, runOnFigma } from "./bridge-client.js";
+
+export const DEFAULT_REGISTRY_FILE = "ui-kit-registry.json";
+
+const isPlainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const upper = value => (typeof value === "string" ? value.toUpperCase() : "");
+
+// Explicit file, or ./ui-kit-registry.json when present (so tags resolve to real component names)
+export function loadRegistry(file) {
+  const target = file || (fs.existsSync(DEFAULT_REGISTRY_FILE) ? DEFAULT_REGISTRY_FILE : null);
+  if (!target) return { registry: {}, file: null };
+  if (!fs.existsSync(target)) throw new Error(`Không tìm thấy registry: ${target}`);
+  return { registry: JSON.parse(fs.readFileSync(target, "utf8")), file: path.resolve(target) };
+}
+
+// null deletes a field; objects merge recursively; arrays and primitives replace
+export function deepMerge(target, patch) {
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete target[key];
+    else if (isPlainObject(value) && isPlainObject(target[key])) deepMerge(target[key], value);
+    else target[key] = isPlainObject(value) || Array.isArray(value) ? JSON.parse(JSON.stringify(value)) : value;
+  }
+  return target;
+}
+
+// Index every node by key and by key path ("parent/child"), with the same key rules as the plugin
+function indexNodes(layout) {
+  const byPath = new Map();
+  const byKey = new Map();
+  const visit = (children, parentPath) => {
+    if (!Array.isArray(children)) return;
+    const { keys } = assignKeys(children);
+    children.forEach((child, i) => {
+      if (!keys[i]) return;
+      const nodePath = parentPath ? `${parentPath}/${keys[i]}` : keys[i];
+      byPath.set(nodePath, child);
+      if (!byKey.has(keys[i])) byKey.set(keys[i], []);
+      byKey.get(keys[i]).push(nodePath);
+      visit(child.children, nodePath);
+    });
+  };
+  if (Array.isArray(layout.instances)) {
+    visit(layout.instances, "");
+  } else {
+    const tree = layout.layout || layout.tree;
+    if (tree) visit(upper(tree.type) === "SCREEN" || tree.isRootContainer ? tree.children : [tree], "");
+  }
+  return { byPath, byKey };
+}
+
+// target: a key, a full key path, or the end of one ("list/a" matches "f.0/list/a")
+export function findByKey(layout, target) {
+  const { byPath, byKey } = indexNodes(layout);
+  if (byPath.has(target)) return { node: byPath.get(target) };
+  const paths = target.includes("/")
+    ? [...byPath.keys()].filter(p => p.endsWith(`/${target}`))
+    : byKey.get(target) || [];
+  if (paths.length === 1) return { node: byPath.get(paths[0]) };
+  if (paths.length > 1) return { error: `key "${target}" có ở ${paths.length} chỗ (${paths.slice(0, 3).join(", ")}) — dùng đường dẫn đầy đủ` };
+  return { error: `Không có node với key "${target}" (xem key: preview --keys / pull --keys)` };
+}
+
+// Overrides add what ASCII cannot express (sizes, colors, object props...) to specific nodes:
+//   { "<key or key/path>": { ...partial node }, "@screen": { ...partial screen } }
+export function applyOverrides(layout, overrides) {
+  const errors = [];
+  const result = JSON.parse(JSON.stringify(layout));
+  if (!overrides) return { layout: result, errors };
+  if (!isPlainObject(overrides)) return { layout: result, errors: ["overrides phải là object { key: { ... } }"] };
+
+  for (const [target, patch] of Object.entries(overrides)) {
+    if (!isPlainObject(patch)) {
+      errors.push(`overrides["${target}"] phải là object`);
+      continue;
+    }
+    if (target === "@screen") {
+      result.screen = deepMerge(result.screen || {}, patch);
+      continue;
+    }
+    if ("children" in patch) {
+      errors.push(`overrides["${target}"]: không ghi đè "children" — sửa cấu trúc trong ASCII`);
+      continue;
+    }
+    const found = findByKey(result, target);
+    if (found.error) errors.push(`overrides: ${found.error}`);
+    else deepMerge(found.node, patch);
+  }
+  return { layout: result, errors };
+}
+
+// ASCII → layout JSON (+ overrides), validated; nothing is sent to Figma
+export function compileAscii(ascii, options = {}) {
+  const parsed = parseAscii(ascii);
+  const matches = matchComponents(parsed.elements, options.registry || {});
+  const compileOptions = {
+    name: options.name,
+    key: options.key,
+    defaultName: options.defaultName,
+    targetWidth: options.width,
+    targetHeight: options.height
+  };
+  const compiled = String(options.schema || "2").replace(/^v/i, "").startsWith("1")
+    ? compileToLayoutV1(parsed, matches, compileOptions)
+    : compileToLayoutV2(parsed, matches, compileOptions);
+
+  const { layout, errors } = applyOverrides(compiled, options.overrides);
+  const validation = validateLayout(layout);
+  return {
+    layout,
+    errors: [...errors, ...validation.errors],
+    warnings: [...parsed.warnings, ...unmatchedWarnings(layout, options.registry), ...validation.warnings]
+  };
+}
+
+// One line per missing component name, after overrides (nodes marked isFallback are intentional)
+function unmatchedWarnings(layout, registry) {
+  if (!registry || !registry.components || Object.keys(registry.components).length === 0) return [];
+  const missing = new Map();
+  const visit = node => {
+    if (!node || typeof node !== "object") return;
+    if (node.componentName !== undefined && node.isFallback !== true && !node.nodeId && !matchComponent(node.componentName, registry).matched) {
+      missing.set(node.componentName, (missing.get(node.componentName) || 0) + 1);
+    }
+    (node.children || []).forEach(visit);
+  };
+  (layout.instances || []).forEach(visit);
+  visit(layout.layout || layout.tree);
+  return [...missing].map(([name, count]) => {
+    const { candidates } = matchComponent(name, registry);
+    return `[${name}]${count > 1 ? ` ×${count}` : ""}: không có trong registry → placeholder${candidates.length ? ` (gần giống: ${candidates.join(", ")})` : ""}`;
+  });
+}
+
+// Plugin result → what the agent needs to read (no ids, no zero counters)
+export function summarizeResult(result, extraWarnings = []) {
+  const changes = Object.fromEntries(Object.entries(result.changes || {}).filter(([, v]) => v));
+  const warnings = [...extraWarnings, ...(result.warnings || [])];
+  const summary = { ok: result.success !== false };
+  if (result.screenKey) summary.screen = result.screenKey;
+  if (Object.keys(changes).length) summary.changes = changes;
+  if (result.successCount) summary.components = result.successCount;
+  if (result.fallbackCount) summary.placeholders = result.fallbackCount;
+  if (result.notFound) summary.notFound = result.notFound;
+  if (warnings.length) summary.warnings = [...new Set(warnings)];
+  if (result.error) summary.error = result.error;
+  return summary;
+}
+
+export async function pushLayout(layout, options = {}) {
+  const validation = validateLayout(layout);
+  if (!validation.valid) return { ok: false, errors: validation.errors, warnings: validation.warnings };
+  const extra = [...(options.warnings || []), ...validation.warnings];
+
+  if (options.wait === false) {
+    const response = await pushLayoutToBridge(layout, options);
+    if (!response.success) return { ok: false, error: response.error, errors: response.errors };
+    return { ok: true, queued: Boolean(response.queued), requestId: response.requestId, ...(extra.length ? { warnings: extra } : {}) };
+  }
+  const { result } = await runOnFigma(layout, options);
+  return summarizeResult(result, extra);
+}
+
+export async function pushAscii(ascii, options = {}) {
+  const compiled = compileAscii(ascii, options);
+  if (compiled.errors.length) return { ok: false, errors: compiled.errors, warnings: compiled.warnings };
+  return pushLayout(compiled.layout, { ...options, warnings: compiled.warnings });
+}
+
+// set: [{ key: "<key or key/path>", properties?, text?, sizing?, bg?, ... }] — only these fields change
+export async function updateNodes(screenKey, set, options = {}) {
+  const payload = { action: "update-nodes", key: screenKey, set };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  return summarizeResult(result);
+}
+
+export async function readScreen(target, options = {}) {
+  const payload = { action: "read-screen" };
+  if (target && /^\d+:\d+$/.test(target)) payload.targetNodeId = target;
+  else if (target) payload.key = target;
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+
+  const answer = { ok: true, screen: result.screenKey || result.screenId };
+  if (options.format === "json") {
+    answer.layout = result.layout;
+  } else {
+    const rendered = renderAscii(result.layout, { showKeys: options.showKeys, compact: options.compact, width: options.width });
+    answer.ascii = rendered.ascii;
+    if (rendered.warnings.length) answer.jsonOnly = rendered.warnings;
+  }
+  if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
+export async function listScreens(options = {}) {
+  const { result } = await runOnFigma({ action: "list-screens" }, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, screens: result.screens.map(s => ({ key: s.key, name: s.name, page: s.page })) };
+}
+
+export async function deleteScreen(key, options = {}) {
+  const { result } = await runOnFigma({ action: "delete-screen", key }, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, deleted: result.deleted.key, name: result.deleted.name };
+}
+
+export function searchComponents(registry, query, options = {}) {
+  const results = searchRegistry(registry, query, options);
+  return { ok: true, results: results.map(describeEntry) };
+}

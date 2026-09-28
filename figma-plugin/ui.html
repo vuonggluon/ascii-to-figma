@@ -77,6 +77,11 @@
     .stat-box { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; margin-top: 6px; font-size: 10.5px; }
     .stat-row { display: flex; justify-content: space-between; margin-bottom: 2px; }
     .stat-val { font-weight: 700; color: var(--text); }
+
+    /* Warnings */
+    #warningDetails { display: none; }
+    #warningList { margin: 0 0 0 14px; max-height: 120px; overflow-y: auto; color: #92400e; }
+    #warningList li { margin-bottom: 3px; }
   </style>
 </head>
 <body>
@@ -95,8 +100,8 @@
 
   <!-- Tabs Navigation -->
   <div class="tabs">
-    <button class="tab-btn active" onclick="switchTab('tab-assemble')">⚡ Lắp Ráp Layout</button>
-    <button class="tab-btn" onclick="switchTab('tab-scan')">🔍 Quét UI Kit</button>
+    <button class="tab-btn active" onclick="switchTab('tab-assemble', this)">⚡ Lắp Ráp Layout</button>
+    <button class="tab-btn" onclick="switchTab('tab-scan', this)">🔍 Quét UI Kit</button>
   </div>
 
   <!-- TAB 1: ASSEMBLER (Mặc định) -->
@@ -128,6 +133,10 @@
     </details>
 
     <div id="assembleBanner" class="banner"></div>
+    <details id="warningDetails">
+      <summary id="warningSummary">Cảnh báo</summary>
+      <ul id="warningList"></ul>
+    </details>
   </div>
 
   <!-- TAB 2: SCANNER -->
@@ -164,17 +173,22 @@
   </div>
 
   <script>
+    // Figma's manifest accepts host names only (not 127.0.0.1); the bridge listens on both loopback addresses
+    const BRIDGE_URL = "http://localhost:4848";
+    // Same filter as packages/core/registry-tools.js: icon/logo libraries and private components are not agent-facing
+    const ICON_PAGE_PATTERN = /icon|logo|emoji|flag|illustration/i;
+    const PRIVATE_NAME_PATTERN = /^[_.]/;
     let currentRegistry = null;
 
     function resizePlugin(height) {
       parent.postMessage({ pluginMessage: { type: 'resize', width: 330, height: height } }, '*');
     }
 
-    function switchTab(tabId) {
+    function switchTab(tabId, button) {
       document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
       document.getElementById(tabId).classList.add('active');
-      event.target.classList.add('active');
+      button.classList.add('active');
 
       if (tabId === 'tab-assemble') {
         const isOpen = document.getElementById('manualDetails').open;
@@ -238,24 +252,47 @@
       b.style.display = 'block';
       b.className = 'banner ' + (isSuccess ? 'success' : 'error');
       b.innerText = msg;
+      showWarnings([]);
+    }
+
+    function showWarnings(warnings) {
+      const details = document.getElementById('warningDetails');
+      const list = document.getElementById('warningList');
+      list.innerHTML = '';
+      if (!warnings || warnings.length === 0) {
+        details.style.display = 'none';
+        return;
+      }
+      for (const warning of warnings) {
+        const item = document.createElement('li');
+        item.innerText = warning;
+        list.appendChild(item);
+      }
+      document.getElementById('warningSummary').innerText = `⚠️ ${warnings.length} cảnh báo`;
+      details.style.display = 'block';
     }
 
     function generateCompactSummary(registry) {
       if (!registry || !registry.components) return "";
-      const lines = ["# DANH SÁCH UI KIT COMPONENTS (Dùng để dựng ASCII UI):"];
-      for (const [name, info] of Object.entries(registry.components)) {
+      const entries = Object.entries(registry.components);
+      const kept = entries.filter(([name, info]) => !ICON_PAGE_PATTERN.test(info.pageName || '') && !PRIVATE_NAME_PATTERN.test(name));
+      const iconCount = entries.filter(([, info]) => ICON_PAGE_PATTERN.test(info.pageName || '')).length;
+      const lines = [`# DANH SÁCH UI KIT COMPONENTS (Dùng để dựng ASCII UI) — ${kept.length} components`];
+      if (iconCount > 0) lines.push(`# Icon (${iconCount}): truyền tên icon qua property "icon" (vd "add"), không dùng làm tag riêng.`);
+      for (const [name, info] of kept) {
         let line = `- ${name}`;
         const parts = [];
         if (info.pageName) parts.push(`Page: ${info.pageName}`);
-        if (info.variants && Object.keys(info.variants).length > 0) {
+        const variantAxes = Object.keys(info.variants || {});
+        if (variantAxes.length > 0) {
           const varDesc = Object.entries(info.variants)
-            .map(([k, vals]) => `${k}: ${vals.slice(0, 3).join('/')}`)
+            .map(([k, vals]) => `${k}: ${vals.slice(0, 8).join('/')}${vals.length > 8 ? '/…' : ''}`)
             .join(', ');
           parts.push(`Variants: [${varDesc}]`);
         }
-        if (info.exposedProps && info.exposedProps.length > 0) {
-          parts.push(`Props: [${info.exposedProps.join(', ')}]`);
-        }
+        const props = (info.exposedProps || []).filter(p => !variantAxes.includes(p));
+        if (props.length > 0) parts.push(`Props: [${props.join(', ')}]`);
+        if (info.duplicates && info.duplicates.length > 0) parts.push(`${info.duplicates.length + 1} bản trùng tên → dùng nodeId`);
         if (parts.length > 0) line += ` (${parts.join(' | ')})`;
         lines.push(line);
       }
@@ -297,10 +334,11 @@
         document.getElementById('statCount').innerText = msg.count + " components";
         document.getElementById('statPages').innerText = (msg.pagesCount || 1) + " trang";
         showBanner(`✅ Đã quét xong ${msg.count} components!`, true);
+        showWarnings(msg.warnings);
 
         // Auto-sync registry to Live Bridge
         try {
-          fetch("http://localhost:4848/registry", {
+          fetch(`${BRIDGE_URL}/registry`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(msg.registry)
@@ -310,17 +348,34 @@
             }
           }).catch(() => {});
         } catch (e) {}
+      } else if (msg.type === 'scan-failed') {
+        showBanner('❌ Lỗi quét UI Kit: ' + msg.error, false);
       } else if (msg.type === 'assemble-progress') {
-        showBanner(`⚡ Lắp ráp ${msg.current}/${msg.total}: ${msg.componentName}...`, true);
+        if (msg.message) showBanner(`⏳ ${msg.message}`, true);
+        else showBanner(`⚡ Lắp ráp ${msg.current}/${msg.total}: ${msg.componentName}...`, true);
       } else if (msg.type === 'assemble-complete') {
-        if (msg.success) {
-          showBanner(`✅ Thành công! Đã dựng "${msg.screenName}" (${msg.totalInstances} components).`, true);
+        if (!msg.success) {
+          showBanner('❌ Lỗi: ' + msg.error, false);
+        } else if (msg.inspectionReport) {
+          const r = msg.inspectionReport;
+          const linked = msg.linkedColors !== undefined ? `Đã liên kết ${msg.linkedColors} màu. ` : '';
+          showBanner(`🎨 ${linked}"${r.screenName}": ${r.uiRawCount} layer UI còn màu raw, ${r.boundVarLayersCount} đã gắn Variable, ${r.styledLayersCount} dùng Paint Style.`, true);
+        } else if (msg.action === 'list-screens') {
+          showBanner(`📚 ${msg.screens.length} màn hình do công cụ quản lý: ${msg.screens.map(s => s.key).join(', ') || '(chưa có)'}`, true);
+        } else if (msg.action === 'delete-screen') {
+          showBanner(`🗑️ Đã xoá màn hình "${msg.deleted.name}" (key: ${msg.deleted.key}).`, true);
+        } else if (msg.action === 'read-screen') {
+          showBanner(`📥 Đã đọc "${msg.screenName}" thành layout JSON cho Agent.`, true);
         } else {
-          showBanner('❌ Lỗi lắp ráp: ' + msg.error, false);
+          const fallback = msg.fallbackCount ? `, ${msg.fallbackCount} placeholder` : '';
+          const c = msg.changes || {};
+          const changes = `tạo ${c.created || 0} · cập nhật ${c.updated || 0} · xoá ${c.removed || 0}${c.kept ? ` · giữ ${c.kept} layer tay` : ''}`;
+          showBanner(`✅ "${msg.screenName}" [${msg.screenKey}] — ${changes} (${msg.successCount}/${msg.totalInstances} master component${fallback}).`, true);
         }
+        showWarnings(msg.warnings);
 
         try {
-          fetch("http://localhost:4848/status", {
+          fetch(`${BRIDGE_URL}/status`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(msg)
@@ -328,10 +383,12 @@
         } catch (e) {}
       } else if (msg.type === 'link-colors-complete') {
         if (msg.success) {
-          showBanner(`🎨 Đã liên kết ${msg.updatedCount} layer sang Paint Style trên "${msg.nodeName}"!`, true);
+          const skipped = msg.skippedInstances ? ` (bỏ qua ${msg.skippedInstances} component instance — màu do master quyết định)` : '';
+          showBanner(`🎨 Đã liên kết ${msg.updatedCount} màu sang Variable/Paint Style trên "${msg.nodeName}"${skipped}.`, true);
         } else {
           showBanner('❌ Lỗi liên kết màu: ' + msg.error, false);
         }
+        showWarnings(msg.warnings);
       }
     };
 
@@ -340,6 +397,14 @@
     // ------------------------------------------------------------------------
     let bridgeSource = null;
     let reconnectTimer = null;
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectLiveBridge();
+      }, 5000);
+    }
 
     function setBridgeStatus(isConnected, text) {
       const badge = document.getElementById('bridgeBadge');
@@ -368,11 +433,14 @@
       setBridgeStatus(false, "Đang kết nối localhost:4848...");
 
       try {
-        bridgeSource = new EventSource("http://localhost:4848/events");
+        bridgeSource = new EventSource(`${BRIDGE_URL}/events`);
 
         bridgeSource.onopen = () => {
           setBridgeStatus(true);
-          if (reconnectTimer) clearTimeout(reconnectTimer);
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
         };
 
         bridgeSource.addEventListener("connected", () => {
@@ -400,15 +468,11 @@
         bridgeSource.onerror = () => {
           setBridgeStatus(false);
           try { bridgeSource.close(); } catch (e) {}
-          if (!reconnectTimer) {
-            reconnectTimer = setTimeout(connectLiveBridge, 5000);
-          }
+          scheduleReconnect();
         };
       } catch (err) {
         setBridgeStatus(false);
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(connectLiveBridge, 5000);
-        }
+        scheduleReconnect();
       }
     }
 

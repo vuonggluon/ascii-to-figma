@@ -1,0 +1,355 @@
+// ============================================================================
+// ASCII-TO-FIGMA CORE: LAYOUT VALIDATOR (validator.js)
+// Checks a Declarative Layout JSON (schema v2.0 tree, v1.0 flat, or a color
+// action) before it reaches Figma. Errors block rendering; warnings flag layouts
+// that will render but likely not as intended (e.g. HUG parent + FILL child).
+// ============================================================================
+
+import { EXPLICIT_KEY_PATTERN } from "./keys.js";
+
+const SIZING_VALUES = new Set(["FIXED", "HUG", "FILL"]);
+const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME", "STACK"]);
+const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
+const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
+const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes"]);
+const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const NODE_ID = /^\d+:\d+$/;
+const MAX_DEPTH = 40;
+const MAX_KEY_LENGTH = 120;
+const AXIS_LABEL = { horizontal: "ngang", vertical: "dọc" };
+
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const isPositive = value => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+function describe(spec, index) {
+  if (!isObject(spec)) return `[${index}]`;
+  const label = spec.name || spec.componentName || spec.type || "node";
+  return `[${index}] "${label}"`;
+}
+
+function nodeKind(spec) {
+  const type = typeof spec.type === "string" ? spec.type.toUpperCase() : undefined;
+  if (type === "TEXT") return "text";
+  if (spec.componentName !== undefined || type === "INSTANCE") return "instance";
+  return "container";
+}
+
+function isHorizontalContainer(spec) {
+  const type = typeof spec.type === "string" ? spec.type.toUpperCase() : undefined;
+  return spec.direction ? spec.direction === "HORIZONTAL" : type === "ROW";
+}
+
+// Effective sizing the plugin gives a container frame (FIXED needs a size, default is HUG)
+function containerSizing(spec) {
+  const sizing = isObject(spec.sizing) ? spec.sizing : {};
+  const axis = (mode, size) => (mode === "FIXED" && isPositive(size) ? "FIXED" : mode === "FILL" ? "FILL" : "HUG");
+  return { horizontal: axis(sizing.horizontal, sizing.width), vertical: axis(sizing.vertical, sizing.height) };
+}
+
+// Children sizing after applying the parent's alignItems: "STRETCH" default
+function childSizing(child, stretchAxis) {
+  const sizing = isObject(child.sizing) ? { ...child.sizing } : {};
+  if (stretchAxis && !sizing[stretchAxis]) sizing[stretchAxis] = "FILL";
+  return sizing;
+}
+
+// Shared with the plugin (figma-plugin/code.js keeps an equivalent copy)
+export function findFillConflicts(parentName, parentSizing, isHorizontal, children, stretchAxis) {
+  const messages = [];
+  const validChildren = children.filter(isObject);
+  for (const axis of ["horizontal", "vertical"]) {
+    if (parentSizing[axis] !== "HUG") continue;
+    const fillChildren = validChildren.filter(c => childSizing(c, stretchAxis)[axis] === "FILL");
+    if (fillChildren.length === 0) continue;
+    const names = fillChildren.map(c => `"${c.name || c.componentName || c.type || "node"}"`).slice(0, 3).join(", ");
+    const isPrimaryAxis = (axis === "horizontal") === isHorizontal;
+    if (isPrimaryAxis) {
+      messages.push(`"${parentName}" HUG theo chiều ${AXIS_LABEL[axis]} nhưng con ${names} FILL cùng chiều → xung đột HUG/FILL. Đặt cha FILL hoặc FIXED (có ${axis === "horizontal" ? "width" : "height"}).`);
+    } else if (fillChildren.length === validChildren.length) {
+      messages.push(`"${parentName}" HUG theo chiều ${AXIS_LABEL[axis]} và mọi con đều FILL chiều này → không con nào xác định kích thước, dễ sụp layout. Cho ít nhất một con HUG/FIXED hoặc đặt cha FIXED.`);
+    }
+  }
+  return messages;
+}
+
+function validateSizing(sizing, path, report) {
+  if (sizing === undefined) return;
+  if (!isObject(sizing)) {
+    report.error(`${path}.sizing phải là object { horizontal, vertical, width?, height? }`);
+    return;
+  }
+  for (const axis of ["horizontal", "vertical"]) {
+    const mode = sizing[axis];
+    if (mode === undefined) continue;
+    if (!SIZING_VALUES.has(mode)) {
+      report.error(`${path}.sizing.${axis} = ${JSON.stringify(mode)} không hợp lệ (FIXED | HUG | FILL)`);
+      continue;
+    }
+    const sizeKey = axis === "horizontal" ? "width" : "height";
+    if (mode === "FIXED" && !isPositive(sizing[sizeKey])) {
+      report.warning(`${path}: sizing.${axis} = FIXED nhưng thiếu sizing.${sizeKey} > 0`);
+    }
+  }
+  for (const key of ["width", "height"]) {
+    if (sizing[key] !== undefined && !isPositive(sizing[key])) report.error(`${path}.sizing.${key} phải là số > 0`);
+  }
+}
+
+function validatePadding(padding, path, report) {
+  if (padding === undefined) return;
+  const ok = (typeof padding === "number" && Number.isFinite(padding)) ||
+    (Array.isArray(padding) && padding.length >= 1 && padding.length <= 4 && padding.every(v => typeof v === "number" && Number.isFinite(v)));
+  if (!ok) report.error(`${path}.padding phải là số hoặc mảng 1–4 số [top, right, bottom, left]`);
+}
+
+function validateColor(value, path, report) {
+  if (value !== undefined && !(typeof value === "string" && HEX_COLOR.test(value))) {
+    report.error(`${path} = ${JSON.stringify(value)} không phải màu hex (#RRGGBB)`);
+  }
+}
+
+function validateContainerProps(spec, path, report) {
+  if (spec.direction !== undefined && !DIRECTIONS.has(spec.direction)) {
+    report.error(`${path}.direction phải là HORIZONTAL hoặc VERTICAL`);
+  }
+  if (spec.gap !== undefined && !(typeof spec.gap === "number" && Number.isFinite(spec.gap))) {
+    report.error(`${path}.gap phải là số`);
+  }
+  if (spec.alignItems !== undefined && !ALIGN_ITEMS.has(spec.alignItems)) {
+    report.error(`${path}.alignItems ${JSON.stringify(spec.alignItems)} không hợp lệ (${[...ALIGN_ITEMS].join(" | ")})`);
+  }
+  if (spec.justifyContent !== undefined && !JUSTIFY_CONTENT.has(spec.justifyContent)) {
+    report.error(`${path}.justifyContent ${JSON.stringify(spec.justifyContent)} không hợp lệ (${[...JUSTIFY_CONTENT].join(" | ")})`);
+  }
+  if (spec.alignItems === "BASELINE" && !isHorizontalContainer(spec)) {
+    report.warning(`${path}: alignItems BASELINE chỉ có tác dụng với container HORIZONTAL`);
+  }
+  validatePadding(spec.padding, path, report);
+  validateColor(spec.bg, `${path}.bg`, report);
+  validateColor(spec.strokeColor, `${path}.strokeColor`, report);
+}
+
+function validateInstance(spec, path, report) {
+  if (spec.componentName !== undefined && (typeof spec.componentName !== "string" || !spec.componentName.trim())) {
+    report.error(`${path}.componentName phải là chuỗi khác rỗng`);
+  }
+  if (!spec.componentName && !spec.nodeId && !spec.componentKey) {
+    report.error(`${path}: INSTANCE cần componentName, nodeId hoặc componentKey`);
+  }
+  if (spec.nodeId !== undefined && !(typeof spec.nodeId === "string" && NODE_ID.test(spec.nodeId))) {
+    report.warning(`${path}.nodeId ${JSON.stringify(spec.nodeId)} không đúng dạng "123:456"`);
+  }
+  if (spec.properties !== undefined && !isObject(spec.properties)) {
+    report.error(`${path}.properties phải là object`);
+  }
+  if (spec.variant !== undefined) {
+    report.warning(`${path}.variant không được dùng — đưa variant vào properties (vd "properties": { "Size": "Large" })`);
+  }
+  for (const key of ["textOverrides", "labels", "segments"]) {
+    if (spec[key] !== undefined && !Array.isArray(spec[key])) report.error(`${path}.${key} phải là mảng chuỗi`);
+  }
+  if (Array.isArray(spec.children) && spec.children.length > 0) {
+    report.warning(`${path}: component instance không nhận "children" — phần này sẽ bị bỏ qua`);
+  }
+}
+
+function validateText(spec, path, report) {
+  const text = spec.text ?? spec.characters;
+  if (typeof text !== "string" && typeof text !== "number") report.error(`${path}: TEXT cần "text"`);
+  if (spec.fontSize !== undefined && !isPositive(spec.fontSize)) report.error(`${path}.fontSize phải là số > 0`);
+  validateColor(spec.color, `${path}.color`, report);
+}
+
+function validateNodeKey(spec, path, report) {
+  if (spec.key === undefined) return;
+  if (typeof spec.key !== "string" || !spec.key.trim() || spec.key.length > MAX_KEY_LENGTH || /[\r\n]/.test(spec.key)) {
+    report.error(`${path}.key phải là chuỗi một dòng, 1–${MAX_KEY_LENGTH} ký tự`);
+  }
+}
+
+// Explicit keys identify a node among its siblings: they must be unique there
+function validateSiblingKeys(children, path, report) {
+  const seen = new Set();
+  for (const child of children) {
+    if (!isObject(child) || typeof child.key !== "string") continue;
+    if (seen.has(child.key)) report.error(`${path}: key "${child.key}" bị trùng giữa các node cùng cấp`);
+    seen.add(child.key);
+  }
+}
+
+function validateTreeNode(spec, path, depth, report) {
+  if (!isObject(spec)) {
+    report.error(`${path}: node phải là object`);
+    return;
+  }
+  if (depth > MAX_DEPTH) {
+    report.error(`${path}: cây lồng quá sâu (> ${MAX_DEPTH} cấp)`);
+    return;
+  }
+  const kind = nodeKind(spec);
+  const type = typeof spec.type === "string" ? spec.type.toUpperCase() : undefined;
+  validateSizing(spec.sizing, path, report);
+  validateNodeKey(spec, path, report);
+
+  if (kind === "text") return validateText(spec, path, report);
+  if (kind === "instance") return validateInstance(spec, path, report);
+
+  if (type && !CONTAINER_TYPES.has(type)) {
+    report.warning(`${path}: type "${spec.type}" không được hỗ trợ → sẽ dựng như CONTAINER`);
+  }
+  validateContainerProps(spec, path, report);
+
+  if (spec.children === undefined || (Array.isArray(spec.children) && spec.children.length === 0)) {
+    report.warning(`${path}: container không có children → frame rỗng`);
+    return;
+  }
+  if (!Array.isArray(spec.children)) {
+    report.error(`${path}.children phải là mảng`);
+    return;
+  }
+
+  const horizontal = isHorizontalContainer(spec);
+  const stretchAxis = spec.alignItems === "STRETCH" ? (horizontal ? "vertical" : "horizontal") : null;
+  validateSiblingKeys(spec.children, path, report);
+  for (const message of findFillConflicts(spec.name || path, containerSizing(spec), horizontal, spec.children, stretchAxis)) {
+    report.warning(`${path}: ${message}`);
+  }
+  spec.children.forEach((child, index) => validateTreeNode(child, `${path} > ${describe(child, index)}`, depth + 1, report));
+}
+
+function validateScreen(screen, report, { requireSize }) {
+  if (screen === undefined) return;
+  if (!isObject(screen)) {
+    report.error(`screen phải là object`);
+    return;
+  }
+  for (const key of ["width", "height"]) {
+    if (screen[key] !== undefined && !isPositive(screen[key])) report.error(`screen.${key} phải là số > 0`);
+    else if (requireSize && screen[key] === undefined) report.warning(`screen.${key} chưa có → dùng mặc định`);
+  }
+  validateColor(screen.bg, "screen.bg", report);
+  if (screen.layoutMode !== undefined && !["NONE", "HORIZONTAL", "VERTICAL"].includes(screen.layoutMode)) {
+    report.error(`screen.layoutMode phải là NONE | HORIZONTAL | VERTICAL`);
+  }
+  if (screen.targetNodeId !== undefined && !(typeof screen.targetNodeId === "string" && NODE_ID.test(screen.targetNodeId))) {
+    report.error(`screen.targetNodeId ${JSON.stringify(screen.targetNodeId)} không đúng dạng "123:456"`);
+  }
+  if (screen.target !== undefined && screen.target !== "selection") {
+    report.error(`screen.target chỉ nhận giá trị "selection"`);
+  }
+  if (screen.key !== undefined && !(typeof screen.key === "string" && EXPLICIT_KEY_PATTERN.test(screen.key))) {
+    report.error(`screen.key ${JSON.stringify(screen.key)} không hợp lệ (chữ, số, "_", "-", "." — tối đa 64 ký tự)`);
+  }
+
+  validatePadding(screen.padding, "screen", report);
+}
+
+// update-nodes: { key: screenKey, set: [{ key: "<node key or path>", ...fields to change }] }
+function validateUpdateSet(payload, report) {
+  if (payload.key === undefined) report.error(`update-nodes cần "key" của màn hình`);
+  if (!Array.isArray(payload.set) || payload.set.length === 0) {
+    report.error(`update-nodes cần "set": mảng [{ key, ...thay đổi }]`);
+    return;
+  }
+  payload.set.forEach((entry, index) => {
+    const path = `set[${index}]`;
+    if (!isObject(entry)) return report.error(`${path} phải là object`);
+    if (typeof entry.key !== "string" || !entry.key.trim()) report.error(`${path}.key phải là key (hoặc đường dẫn key) của node`);
+    if (Object.keys(entry).length < 2) report.error(`${path}: không có thay đổi nào ngoài "key"`);
+    if ("children" in entry) report.error(`${path}: update-nodes không đổi "children" — đẩy lại cả layout để đổi cấu trúc`);
+    if (entry.properties !== undefined && !isObject(entry.properties)) report.error(`${path}.properties phải là object`);
+    if (entry.sizing !== undefined) validateSizing(entry.sizing, path, report);
+    for (const color of ["bg", "strokeColor", "color"]) {
+      if (entry[color] !== undefined && entry[color] !== null) validateColor(entry[color], `${path}.${color}`, report);
+    }
+  });
+}
+
+export function validateLayout(payload) {
+  const errors = [];
+  const warnings = [];
+  const report = { error: m => errors.push(m), warning: m => warnings.push(m) };
+  const done = schema => ({ valid: errors.length === 0, schema, errors, warnings });
+
+  if (!isObject(payload)) {
+    report.error("Payload phải là object JSON");
+    return done(null);
+  }
+
+  if (payload.action !== undefined) {
+    if (!ACTIONS.has(payload.action)) report.error(`action ${JSON.stringify(payload.action)} không hỗ trợ (${[...ACTIONS].join(" | ")})`);
+    if (payload.targetNodeId !== undefined && !NODE_ID.test(String(payload.targetNodeId))) {
+      report.error(`targetNodeId ${JSON.stringify(payload.targetNodeId)} không đúng dạng "123:456"`);
+    }
+    if (payload.key !== undefined && !(typeof payload.key === "string" && EXPLICIT_KEY_PATTERN.test(payload.key))) {
+      report.error(`key ${JSON.stringify(payload.key)} không hợp lệ`);
+    }
+    if (payload.action === "delete-screen" && payload.key === undefined) report.error(`delete-screen cần "key"`);
+    if (payload.action === "update-nodes") validateUpdateSet(payload, report);
+    const needsTarget = ["read-screen", "inspect-colors", "link-colors"].includes(payload.action);
+    if (needsTarget && payload.targetNodeId === undefined && payload.key === undefined) {
+      report.warning(`Không có key/targetNodeId → plugin dùng frame đang được chọn`);
+    }
+    return done("action");
+  }
+
+  if (payload.mode !== undefined && payload.mode !== "patch") {
+    report.error(`mode chỉ nhận giá trị "patch" (chỉ thêm/cập nhật, không xoá node cũ)`);
+  }
+
+  const tree = payload.layout ?? payload.tree;
+  if (tree !== undefined) {
+    validateScreen(payload.screen, report, { requireSize: true });
+    if (!isObject(tree)) {
+      report.error(`layout phải là object`);
+      return done("2.0");
+    }
+    const treeType = typeof tree.type === "string" ? tree.type.toUpperCase() : undefined;
+    if (treeType === "SCREEN" || tree.isRootContainer) {
+      validateContainerProps(tree, "layout", report);
+      if (!Array.isArray(tree.children)) {
+        report.error(`layout.children phải là mảng`);
+      } else {
+        validateSiblingKeys(tree.children, "layout", report);
+        const screen = isObject(payload.screen) ? payload.screen : {};
+        const horizontal = screen.layoutMode === "HORIZONTAL" || tree.direction === "HORIZONTAL";
+        const stretchAxis = tree.alignItems === "STRETCH" ? (horizontal ? "vertical" : "horizontal") : null;
+        for (const message of findFillConflicts("SCREEN", { horizontal: "FIXED", vertical: "FIXED" }, horizontal, tree.children, stretchAxis)) {
+          report.warning(`layout: ${message}`);
+        }
+        tree.children.forEach((child, index) => validateTreeNode(child, `layout > ${describe(child, index)}`, 1, report));
+      }
+    } else {
+      validateTreeNode(tree, "layout", 0, report);
+    }
+    return done("2.0");
+  }
+
+  if (payload.instances !== undefined) {
+    validateScreen(payload.screen, report, { requireSize: true });
+    if (!Array.isArray(payload.instances)) {
+      report.error(`instances phải là mảng`);
+      return done("1.0");
+    }
+    validateSiblingKeys(payload.instances, "instances", report);
+    payload.instances.forEach((item, index) => {
+      const path = `instances > ${describe(item, index)}`;
+      if (!isObject(item)) return report.error(`${path}: phải là object`);
+      validateNodeKey(item, path, report);
+      for (const key of ["x", "y"]) {
+        if (item[key] !== undefined && !(typeof item[key] === "number" && Number.isFinite(item[key]))) report.error(`${path}.${key} phải là số`);
+        else if (item[key] === undefined) report.warning(`${path}: thiếu ${key} → đặt tại 0`);
+      }
+      for (const key of ["width", "height"]) {
+        if (item[key] !== undefined && !isPositive(item[key])) report.error(`${path}.${key} phải là số > 0`);
+      }
+      if (nodeKind(item) === "text") validateText(item, path, report);
+      else validateInstance(item, path, report);
+    });
+    return done("1.0");
+  }
+
+  report.error(`Payload cần "layout" (schema v2.0), "instances" (schema v1.0) hoặc "action"`);
+  return done(null);
+}

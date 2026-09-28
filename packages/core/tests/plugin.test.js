@@ -1,0 +1,621 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createFigmaMock, loadPlugin, runMcpScript, hex } from "./helpers/figma-mock.js";
+import { compileToMcpScript } from "../generator.js";
+import { processAscii, renderAscii } from "../index.js";
+
+const example = name => JSON.parse(fs.readFileSync(new URL(`../../../examples/layouts/${name}`, import.meta.url), "utf8"));
+const screenTree = (children, screen = {}) => ({
+  version: "2.0",
+  screen: { name: "Test Screen", width: 1200, height: 800, ...screen },
+  layout: { type: "SCREEN", direction: "VERTICAL", children }
+});
+
+// A small Design System spread over pages that are NOT loaded yet (dynamic-page)
+function designSystem() {
+  const mock = createFigmaMock();
+  const icons = mock.addPage("Icons");
+  const components = mock.addPage("Components");
+  const legacy = mock.addPage("Legacy");
+
+  const circle = mock.addComponent(icons, { name: "circle", width: 20, height: 20, children: [{ type: "ELLIPSE" }] });
+  const add = mock.addComponent(icons, { name: "add", width: 24, height: 24, children: [{ type: "VECTOR" }] });
+
+  mock.addComponentSet(components, {
+    name: "Primary Button",
+    layoutMode: "HORIZONTAL",
+    definitions: {
+      "Label#1:0": { type: "TEXT", defaultValue: "Button" },
+      "Icon Leading#1:1": { type: "BOOLEAN", defaultValue: true },
+      "Icon Trailing#1:2": { type: "BOOLEAN", defaultValue: false },
+      Size: { type: "VARIANT", defaultValue: "Medium", variantOptions: ["Small", "Medium", "Large"] }
+    },
+    texts: [{ name: "Label", characters: "Button", propRef: "Label#1:0" }],
+    slots: [{ name: "Icon Leading", component: circle }],
+    variants: ["Small", "Medium", "Large"].map(size => ({ variantProperties: { Size: size } }))
+  });
+  mock.addComponent(components, {
+    name: "Search field",
+    width: 360,
+    height: 40,
+    layoutMode: "HORIZONTAL",
+    fills: [{ type: "SOLID", color: hex("#FFFFFF") }],
+    definitions: { "Placeholder#2:0": { type: "TEXT", defaultValue: "Search" } },
+    texts: [{ name: "Placeholder", characters: "Search", propRef: "Placeholder#2:0" }]
+  });
+  mock.addComponent(components, { name: "Avatar", width: 40, height: 40 });
+  mock.addComponent(legacy, { name: "Avatar", width: 32, height: 32 });
+  mock.addComponent(components, { name: "_Private Base" });
+  mock.addComponent(components, {
+    name: "Branded Label",
+    definitions: { "Text#3:0": { type: "TEXT", defaultValue: "Hi" } },
+    texts: [{ name: "Text", characters: "Hi", propRef: "Text#3:0", fontName: { family: "Be Vietnam Pro", style: "Bold" } }]
+  });
+
+  const plugin = loadPlugin(mock);
+  return { mock, plugin, add, circle };
+}
+
+function walk(node, visit) {
+  visit(node);
+  for (const child of node._children || []) walk(child, visit);
+}
+
+function assertFiniteGeometry(root) {
+  walk(root, node => {
+    for (const key of ["x", "y", "width", "height", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft"]) {
+      if (node[key] !== undefined) assert.ok(Number.isFinite(node[key]), `${node.name}.${key} = ${node[key]}`);
+    }
+  });
+}
+
+test("finance dashboard v2 example renders; unknown nodeIds fall back to name lookup", async () => {
+  const { mock, plugin } = designSystem();
+  const result = await plugin.assemble(example("finance-dashboard.v2.json"));
+  assert.equal(result.success, true, result.error);
+
+  const root = mock.nodes.get(result.screenId);
+  assert.equal(root.name, "Finance Dashboard 1440 - High Fidelity");
+  assert.equal(result.screenKey, "finance-dashboard");
+  assert.equal(root.width, 1440);
+  assert.equal(root.layoutMode, "HORIZONTAL");
+  assertFiniteGeometry(root);
+
+  const [sidebar, main] = root.children;
+  assert.equal(sidebar.name, "Sidebar");
+  assert.equal(sidebar.width, 240);
+  assert.equal(sidebar.layoutSizingVertical, "FILL");
+  assert.equal(main.name, "Main Content");
+  assert.equal(main.layoutSizingHorizontal, "FILL");
+  assert.equal(main.layoutSizingVertical, "FILL");
+
+  // Search field / Avatar / Primary Button exist in the mock DS (other nodeIds come from the author's file)
+  assert.equal(result.successCount, 3, "Search field, Avatar, Primary Button");
+  assert.ok(!result.warnings.some(w => w.includes("14590:63496")), "Search field was found by name: no nodeId noise");
+  assert.ok(result.warnings.some(w => w.includes('Không tìm thấy master component "Card header" (nodeId 14416:164112 không có trong file này')));
+  assert.ok(result.warnings.some(w => w.includes('Có 2 component tên "Avatar"')));
+
+  // Sidebar menu now comes from the layout JSON, not from hardcoded demo data
+  const labels = sidebar.findAll(n => n.type === "TEXT").map(n => n.characters);
+  assert.ok(labels.includes("Danh mục đầu tư"));
+  assert.ok(labels.includes("VN"));
+  assert.ok(!mock.currentPage.children.some(n => n.name.includes("đang dựng")), "staging frame is cleaned up");
+});
+
+test("lean JSON (componentName only) resolves components on other pages and applies props", async () => {
+  const { mock, plugin, add } = designSystem();
+  const result = await plugin.assemble(screenTree([
+    { componentName: "Search field", properties: { Placeholder: "Tìm giao dịch..." } },
+    { componentName: "Primary Button", properties: { label: "+ Thêm Thẻ", Size: "large" } }
+  ]));
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.successCount, 2);
+  assert.equal(result.fallbackCount, 0);
+  assert.deepEqual(result.warnings, []);
+
+  const [search, button] = mock.nodes.get(result.screenId).children;
+  assert.equal(search.findOne(n => n.type === "TEXT").characters, "Tìm giao dịch...");
+  assert.equal(button.componentProperties.Size.value, "Large");
+  assert.equal(button.componentProperties["Label#1:0"].value, "Thêm Thẻ");
+  assert.equal(button.componentProperties["Icon Leading#1:1"].value, true);
+  assert.equal(button.findOne(n => n.name === "Icon Leading")._mainComponent, add, "leading icon swapped to 'add'");
+});
+
+test("one bad property value does not drop the others", async () => {
+  const { mock, plugin } = designSystem();
+  const result = await plugin.assemble(screenTree([
+    { componentName: "Primary Button", properties: { Label: "OK", Size: "Huge", Foo: "bar" } },
+    { componentName: "Branded Label", properties: { Text: "Xin chào" } }
+  ]));
+  assert.equal(result.success, true);
+  const [button, branded] = mock.nodes.get(result.screenId).children;
+  assert.equal(button.componentProperties["Label#1:0"].value, "OK");
+  assert.equal(button.componentProperties.Size.value, "Small", "invalid variant keeps the default variant");
+  assert.ok(result.warnings.some(w => w.includes('variant "Size" không có giá trị "Huge"')));
+  assert.ok(result.warnings.some(w => w.includes("bỏ qua property không tồn tại: Foo")));
+  assert.ok(result.warnings.some(w => w.includes('Thiếu font "Be Vietnam Pro Bold"')));
+  assert.equal(branded.findOne(n => n.type === "TEXT").characters, "Hi");
+});
+
+test("a selected frame is never wiped unless target is 'selection'", async () => {
+  const { mock, plugin } = designSystem();
+  const unrelated = mock.addFrame(mock.currentPage, { name: "Unrelated", childCount: 2 });
+  mock.currentPage.selection = [unrelated];
+
+  const result = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "New Screen" }));
+  assert.equal(result.targetResolvedBy, "new");
+  assert.notEqual(result.screenId, unrelated.id);
+  assert.equal(unrelated.children.length, 2);
+
+  mock.currentPage.selection = [unrelated];
+  const explicit = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Unrelated", target: "selection" }));
+  assert.equal(explicit.targetResolvedBy, "selection");
+  assert.equal(explicit.screenId, unrelated.id);
+  assert.equal(unrelated.children.length, 1);
+});
+
+test("name matching only takes screens this engine created; hand-made frames are left alone", async () => {
+  const { mock, plugin } = designSystem();
+  const handMade = mock.addFrame(mock.currentPage, { name: "Dashboard", childCount: 3 });
+
+  const first = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Dashboard" }));
+  assert.equal(first.targetResolvedBy, "new");
+  assert.notEqual(first.screenId, handMade.id);
+  assert.equal(handMade.children.length, 3);
+  assert.ok(first.warnings.some(w => w.includes('Frame "Dashboard" đã có nhưng không do công cụ tạo')));
+  assert.equal(first.screenKey, "dashboard");
+
+  const second = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "dashboard" }));
+  assert.equal(second.targetResolvedBy, "name");
+  assert.equal(second.screenId, first.screenId);
+  assert.equal(handMade.children.length, 3);
+});
+
+test("targetNodeId on another page updates the frame where it lives (Section kept)", async () => {
+  const { mock, plugin } = designSystem();
+  const otherPage = mock.addPage("Screens");
+  const section = mock.addSection(otherPage, "Flow");
+  const frame = mock.addFrame(section, { name: "Checkout", childCount: 1 });
+
+  const result = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Checkout v2", targetNodeId: frame.id }));
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.screenId, frame.id);
+  assert.equal(frame.parent, section);
+  assert.equal(frame.name, "Checkout v2");
+  assert.equal(mock.currentPage, otherPage);
+  assert.deepEqual(mock.currentPage.selection.map(n => n.id), [frame.id]);
+});
+
+test("a failed build leaves the existing frame untouched and removes the staging frame", async () => {
+  const { mock, plugin } = designSystem();
+  const frame = mock.addFrame(mock.currentPage, { name: "Keep Me", childCount: 2 });
+  mock.hooks.onResize = node => {
+    if (node.name.includes("đang dựng")) throw new Error("boom");
+  };
+  const result = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { targetNodeId: frame.id }));
+  assert.equal(result.success, false);
+  assert.match(result.error, /boom/);
+  assert.equal(frame.children.length, 2);
+  assert.ok(!mock.currentPage.children.some(n => n.name.includes("đang dựng")));
+});
+
+test("HUG/FILL conflicts are reported, STRETCH fills the cross axis, TEXT nodes render", async () => {
+  const { mock, plugin } = designSystem();
+  const result = await plugin.assemble(screenTree([
+    { type: "ROW", name: "Toolbar", children: [{ componentName: "Avatar", sizing: { horizontal: "FILL" } }] },
+    {
+      type: "ROW", name: "Cards", alignItems: "STRETCH", sizing: { horizontal: "FILL", vertical: "FIXED", height: 120 },
+      children: [{ componentName: "Stat A", isFallback: true, properties: { Title: "A", Value: "1" } }, { type: "TEXT", text: "Ghi chú", fontWeight: 600, fontSize: 18 }]
+    }
+  ]));
+  assert.equal(result.success, true, result.error);
+  assert.ok(result.warnings.some(w => w.includes('"Toolbar" HUG theo chiều ngang')));
+
+  const cards = mock.nodes.get(result.screenId).children[1];
+  const [stat, note] = cards.children;
+  assert.equal(stat.layoutSizingVertical, "FILL");
+  assert.equal(note.type, "TEXT");
+  assert.equal(note.characters, "Ghi chú");
+  assert.equal(note.fontName.style, "Semi Bold");
+  assert.equal(note.fontSize, 18);
+});
+
+test("finance dashboard v1 (absolute) example renders placeholders at their coordinates", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = example("finance-dashboard.v1.json");
+  const result = await plugin.assemble(layout);
+  assert.equal(result.success, true, result.error);
+  const root = mock.nodes.get(result.screenId);
+  assert.equal(root.layoutMode, "NONE");
+  assert.equal(root.children.length, layout.instances.length);
+
+  const statIndex = layout.instances.findIndex(i => i.componentName === "StatCard");
+  const stat = root.children[statIndex];
+  assert.equal(stat.x, layout.instances[statIndex].x);
+  assert.equal(stat.width, layout.instances[statIndex].width);
+  assertFiniteGeometry(root);
+});
+
+test("scan: private components skipped, duplicates recorded, prop ids stripped", async () => {
+  const { mock, plugin } = designSystem();
+  await plugin.send({ type: "scan-ui-kit", options: { scope: "all" } });
+  const scanned = mock.lastMessage("ui-kit-scanned");
+  const { components, metadata } = scanned.registry;
+
+  assert.ok(!("_Private Base" in components));
+  assert.equal(metadata.skippedPrivate, 1);
+  assert.equal(components.Avatar.duplicates.length, 1);
+  assert.deepEqual(components["Primary Button"].exposedProps, ["Label", "Icon Leading", "Icon Trailing", "Size"]);
+  assert.deepEqual(components["Primary Button"].variants, { Size: ["Small", "Medium", "Large"] });
+  assert.ok(scanned.warnings.some(w => w.includes("trùng tên")));
+});
+
+test("color linking binds exact semantic tokens only and never touches instance internals", async () => {
+  const { mock, plugin } = designSystem();
+  const white = mock.addVariable({ name: "colors/base/white", color: "#FFFFFF" });
+  const surface = mock.addVariable({ name: "background/surface", aliasOf: white });
+  mock.addVariable({ name: "colors/slate/50", color: "#F8FAFC" });
+
+  const result = await plugin.assemble(screenTree([
+    { type: "CONTAINER", name: "White Card", bg: "#FFFFFF", children: [{ componentName: "Search field" }] },
+    { type: "CONTAINER", name: "Grey", bg: "#F2F2F2", children: [{ componentName: "Avatar" }] }
+  ]));
+  assert.equal(result.success, true, result.error);
+
+  const root = mock.nodes.get(result.screenId);
+  const [card, grey] = root.children;
+  assert.equal(card.fills[0].boundVariables.color.id, surface.id);
+  assert.equal(grey.fills[0].boundVariables, undefined, "#F2F2F2 is not close enough to any token");
+  assert.equal(root.fills[0].boundVariables.color.id, mock.variables[2].id, "screen bg #F8FAFC → colors/slate/50");
+  const search = card.children[0];
+  assert.equal(search.fills[0].boundVariables, undefined, "instance fills belong to the master component");
+});
+
+test("generated MCP script runs the same engine", async () => {
+  const { mock } = designSystem();
+  const script = compileToMcpScript(screenTree([{ componentName: "Primary Button", properties: { label: "Lưu" } }], { name: "From MCP" }));
+  const result = await runMcpScript(mock, script);
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.successCount, 1);
+  const button = mock.nodes.get(result.screenId).children[0];
+  assert.equal(button.componentProperties["Label#1:0"].value, "Lưu");
+});
+
+// ---------------------------------------------------------------------------
+// Keyed reconciliation (screen.key + node keys)
+// ---------------------------------------------------------------------------
+const byId = (mock, id) => mock.nodes.get(id);
+const childNamed = (frame, name) => frame.children.find(n => n.name === name);
+
+test("same screen.key updates nodes in place: ids kept, changes applied, removed nodes deleted, hand-made layers kept", async () => {
+  const { mock, plugin } = designSystem();
+  const first = await plugin.assemble(screenTree([
+    {
+      type: "ROW", name: "Toolbar", key: "toolbar", sizing: { horizontal: "FILL" },
+      children: [
+        { componentName: "Search field", key: "search", properties: { Placeholder: "Tìm..." } },
+        { componentName: "Primary Button", key: "save", properties: { label: "Lưu", Size: "Large" } }
+      ]
+    },
+    { type: "TEXT", text: "Tổng quan" },
+    { componentName: "Avatar" }
+  ], { name: "Dashboard", key: "dash" }));
+  assert.equal(first.success, true, first.error);
+  assert.deepEqual(first.changes, { created: 5, updated: 0, removed: 0, kept: 0 });
+
+  const root = byId(mock, first.screenId);
+  const toolbar = childNamed(root, "Toolbar");
+  const save = toolbar.children[1];
+  const title = root.children.find(n => n.type === "TEXT");
+  mock.addFrame(root, { name: "Ghi chú tay" });
+
+  const second = await plugin.assemble(screenTree([
+    { type: "TEXT", text: "Tổng quan (mới)" },
+    {
+      type: "ROW", name: "Toolbar", key: "toolbar", sizing: { horizontal: "FILL" },
+      children: [
+        { componentName: "Search field", key: "search", properties: { Placeholder: "Tìm..." } },
+        { componentName: "Primary Button", key: "save", properties: { label: "Lưu thay đổi" } }
+      ]
+    },
+    { componentName: "Badge", isFallback: true, properties: { Title: "Mới" } }
+  ], { name: "Dashboard", key: "dash" }));
+
+  assert.equal(second.success, true, second.error);
+  assert.equal(second.targetResolvedBy, "key");
+  assert.equal(second.screenId, first.screenId);
+  assert.deepEqual(second.changes, { created: 1, updated: 4, removed: 1, kept: 1 });
+
+  assert.deepEqual(root.children.slice(1).map(n => n.name), ["Toolbar", "Badge", "Ghi chú tay"], "spec order first, hand-made layer last");
+  assert.equal(root.children[0], title, "text node kept its id");
+  assert.equal(title.characters, "Tổng quan (mới)");
+  assert.equal(root.children[1], toolbar);
+  assert.equal(toolbar.children[1], save);
+  assert.equal(save.componentProperties["Label#1:0"].value, "Lưu thay đổi");
+  assert.equal(save.componentProperties.Size.value, "Medium", "Size removed from the spec → back to the default");
+  assert.ok(!root.children.some(n => n.name === "Avatar"), "node removed from the spec is deleted");
+  assert.ok(second.warnings.some(w => w.includes("giữ lại 1 layer không do công cụ tạo")));
+});
+
+test("changing componentName for the same key swaps the instance and keeps its id", async () => {
+  const { mock, plugin } = designSystem();
+  const first = await plugin.assemble(screenTree([{ componentName: "Search field", key: "field", properties: { Placeholder: "A" } }], { key: "swap" }));
+  const instance = byId(mock, first.screenId).children[0];
+
+  const second = await plugin.assemble(screenTree([{ componentName: "Primary Button", key: "field", properties: { label: "OK" } }], { key: "swap" }));
+  assert.equal(second.success, true, second.error);
+  assert.deepEqual(second.changes, { created: 0, updated: 1, removed: 0, kept: 0 });
+  assert.equal(byId(mock, second.screenId).children[0], instance);
+  assert.equal(instance._mainComponent.parent.name, "Primary Button");
+  assert.equal(instance.componentProperties["Label#1:0"].value, "OK");
+});
+
+test("patch mode keeps managed nodes missing from the spec; FILL removed from the spec is reset", async () => {
+  const { mock, plugin } = designSystem();
+  const first = await plugin.assemble(screenTree([
+    { componentName: "Avatar", key: "a" },
+    { componentName: "Search field", key: "b", sizing: { horizontal: "FILL" } }
+  ], { key: "patchy" }));
+  const root = byId(mock, first.screenId);
+  const search = root.children[1];
+  assert.equal(search.layoutSizingHorizontal, "FILL");
+
+  const patched = await plugin.assemble({ ...screenTree([{ componentName: "Search field", key: "b" }], { key: "patchy" }), mode: "patch" });
+  assert.deepEqual(patched.changes, { created: 0, updated: 1, removed: 0, kept: 0 });
+  assert.equal(root.children.length, 2);
+  assert.equal(search.layoutSizingHorizontal, "HUG", "stale FILL dropped (auto-layout component hugs again)");
+
+  const full = await plugin.assemble(screenTree([{ componentName: "Search field", key: "b" }], { key: "patchy" }));
+  assert.equal(full.changes.removed, 1);
+  assert.equal(root.children.length, 1);
+});
+
+test("a hand-made frame targeted by id is adopted once, then updated in place", async () => {
+  const { mock, plugin } = designSystem();
+  const legacy = mock.addFrame(mock.currentPage, { name: "Legacy Screen", childCount: 4 });
+
+  const adopted = await plugin.assemble(screenTree([{ componentName: "Avatar", key: "avatar" }], { name: "Legacy Screen", targetNodeId: legacy.id }));
+  assert.equal(adopted.success, true, adopted.error);
+  assert.equal(adopted.screenId, legacy.id);
+  assert.equal(adopted.screenKey, "legacy-screen");
+  assert.equal(legacy.children.length, 1);
+  assert.ok(adopted.warnings.some(w => w.includes("chưa do công cụ quản lý")));
+  const avatar = legacy.children[0];
+
+  const again = await plugin.assemble(screenTree([{ componentName: "Avatar", key: "avatar" }], { key: "legacy-screen" }));
+  assert.equal(again.targetResolvedBy, "key");
+  assert.deepEqual(again.changes, { created: 0, updated: 1, removed: 0, kept: 0 });
+  assert.equal(legacy.children[0], avatar);
+});
+
+test("read-screen gives back a layout that re-renders without changes", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = screenTree([
+    { type: "TEXT", text: "Tiêu đề", fontSize: 20, fontWeight: "Bold" },
+    {
+      type: "ROW", name: "Actions", gap: 12, justifyContent: "SPACE_BETWEEN", sizing: { horizontal: "FILL" },
+      children: [
+        { componentName: "Primary Button", properties: { label: "+ Thêm", Size: "Large" } },
+        { componentName: "Search field", sizing: { horizontal: "FIXED", width: 300 } }
+      ]
+    },
+    {
+      type: "CONTAINER", name: "Card", bg: "#FFFFFF", padding: [8, 12, 8, 12], cornerRadius: 12,
+      children: [{ componentName: "StatCard", isFallback: true, properties: { Title: "Doanh thu", Value: "1,2 tỷ" } }]
+    }
+  ], { name: "Round Trip", key: "round-trip" });
+  const created = await plugin.assemble(layout);
+  assert.equal(created.success, true, created.error);
+
+  const read = await plugin.assemble({ action: "read-screen", key: "round-trip" });
+  assert.equal(read.success, true, read.error);
+  const back = read.layout;
+  assert.equal(back.screen.key, "round-trip");
+  assert.equal(back.layout.direction, "VERTICAL");
+  const [text, row, card] = back.layout.children;
+  assert.equal(text.text, "Tiêu đề");
+  assert.equal(text.fontWeight, "Bold");
+  assert.equal(row.type, "ROW");
+  assert.equal(row.name, "Actions");
+  assert.equal(row.gap, 12);
+  assert.equal(row.justifyContent, "SPACE_BETWEEN");
+  assert.equal(row.children[0].componentName, "Primary Button");
+  assert.equal(row.children[0].properties.Size, "Large");
+  assert.deepEqual(row.children[1].sizing, { horizontal: "FIXED", width: 300 });
+  assert.equal(card.bg, "#FFFFFF");
+  assert.deepEqual(card.padding, [8, 12, 8, 12]);
+  assert.deepEqual(card.children[0].properties, { Title: "Doanh thu", Value: "1,2 tỷ" });
+
+  const button = byId(mock, created.screenId).children[1].children[0];
+  const again = await plugin.assemble(back);
+  assert.equal(again.success, true, again.error);
+  assert.equal(again.screenId, created.screenId);
+  assert.equal(again.changes.created, 0);
+  assert.equal(again.changes.removed, 0);
+  assert.equal(button.componentProperties["Icon Leading#1:1"].value, true, "leading icon survives the round trip");
+});
+
+test("list-screens and delete-screen work by key", async () => {
+  const { mock, plugin } = designSystem();
+  const a = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Màn hình A", key: "screen-a" }));
+  await plugin.assemble(screenTree([{ componentName: "Avatar" }], { name: "Màn hình B" }));
+
+  const listed = await plugin.assemble({ action: "list-screens" });
+  assert.deepEqual(listed.screens.map(s => s.key).sort(), ["man-hinh-b", "screen-a"]);
+
+  const deleted = await plugin.assemble({ action: "delete-screen", key: "screen-a" });
+  assert.equal(deleted.success, true, deleted.error);
+  assert.equal(deleted.deleted.id, a.screenId);
+  assert.equal(byId(mock, a.screenId).removed, true);
+  assert.deepEqual((await plugin.assemble({ action: "list-screens" })).screens.map(s => s.key), ["man-hinh-b"]);
+
+  const missing = await plugin.assemble({ action: "delete-screen", key: "screen-a" });
+  assert.equal(missing.success, false);
+});
+
+test("v1 (absolute) screens are reconciled and read back too", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = example("finance-dashboard.v1.json");
+  const first = await plugin.assemble(layout);
+  assert.equal(first.success, true, first.error);
+  const ids = byId(mock, first.screenId).children.map(n => n.id);
+
+  const read = await plugin.assemble({ action: "read-screen", key: "finance-dashboard-v1" });
+  assert.equal(read.layout.version, "1.0");
+  assert.equal(read.layout.instances.length, layout.instances.length);
+  assert.equal(read.layout.instances[0].componentName, "Sidebar");
+  assert.equal(read.layout.instances[0].x, layout.instances[0].x);
+
+  const again = await plugin.assemble(read.layout);
+  assert.equal(again.success, true, again.error);
+  assert.deepEqual(again.changes, { created: 0, updated: layout.instances.length, removed: 0, kept: 0 });
+  assert.deepEqual(byId(mock, again.screenId).children.map(n => n.id), ids);
+});
+
+test("ASCII → Figma → read back → ASCII → Figma keeps every node (ids stable)", async () => {
+  const { mock, plugin } = designSystem();
+  const wireframe = `
++-- Tìm kiếm #search-page ---------------------------------------------+
+|  [Search field: Placeholder: Tìm đơn hàng]          [Avatar]         |
+|  +-- Kết quả #results ------------------+  +-- Bộ lọc ------------+ |
+|  | [Card#o1: Title: Đơn #1001]          |  | Trạng thái           | |
+|  | [Card#o2: Title: Đơn #1002]          |  | [Primary Button: Lọc]| |
+|  +--------------------------------------+  +----------------------+ |
++----------------------------------------------------------------------+`;
+  const compiled = processAscii(wireframe).layout;
+  assert.equal(compiled.screen.key, "search-page");
+  const first = await plugin.assemble(compiled);
+  assert.equal(first.success, true, first.error);
+  const ids = [];
+  walk(byId(mock, first.screenId), n => ids.push(n.id));
+
+  const read = await plugin.assemble({ action: "read-screen", key: "search-page" });
+  const { ascii } = renderAscii(read.layout);
+  assert.ok(ascii.includes("[Card#o1: Title: Đơn #1001]"));
+  assert.ok(ascii.includes("+-- Kết quả #results "));
+
+  const recompiled = processAscii(ascii).layout;
+  const second = await plugin.assemble(recompiled);
+  assert.equal(second.success, true, second.error);
+  assert.equal(second.screenId, first.screenId);
+  assert.equal(second.changes.created, 0, JSON.stringify(second.changes));
+  assert.equal(second.changes.removed, 0);
+  const idsAfter = [];
+  walk(byId(mock, second.screenId), n => idsAfter.push(n.id));
+  assert.deepEqual(idsAfter, ids);
+
+  // Editing the ASCII only touches what changed (same-length edits keep the boxes aligned)
+  const edited = ascii.replace("[Card#o2: Title: Đơn #1002]", "[Card#o2: Title: Đơn #2002]").replace("Trạng thái", "Tình trạng");
+  const third = await plugin.assemble(processAscii(edited).layout);
+  assert.equal(third.changes.created, 1, "only the edited placeholder is rebuilt");
+  assert.equal(third.changes.removed, 1);
+  const texts = [];
+  walk(byId(mock, third.screenId), n => n.type === "TEXT" && texts.push(n.characters));
+  assert.ok(texts.includes("Tình trạng"));
+});
+
+test("update-nodes changes only the given nodes, keeps ids, children and designer edits", async () => {
+  const { mock, plugin } = designSystem();
+  const first = await plugin.assemble(screenTree([
+    { type: "TEXT", key: "title", text: "Tổng quan" },
+    {
+      type: "CONTAINER", name: "Card", key: "card", bg: "#FFFFFF",
+      children: [
+        { componentName: "Primary Button", key: "save", properties: { label: "Lưu", Size: "Large" } },
+        { componentName: "Badge", isFallback: true, key: "badge", properties: { Title: "Mới" } }
+      ]
+    }
+  ], { key: "upd" }));
+  const root = byId(mock, first.screenId);
+  const [title, card] = root.children;
+  const [save, badge] = card.children;
+  save.setProperties({ Size: "Small" }); // designer's manual change
+
+  const result = await plugin.assemble({
+    action: "update-nodes",
+    key: "upd",
+    set: [
+      { key: "save", properties: { label: "Lưu nháp" } },
+      { key: "title", text: "Tổng quan tuần" },
+      { key: "card", bg: "#F8FAFC", gap: 24 },
+      { key: "card/badge", properties: { Title: "Hot" } }
+    ]
+  });
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual(result.changes, { created: 1, updated: 3, removed: 1, kept: 0 });
+
+  assert.deepEqual(root.children, [title, card]);
+  assert.equal(title.characters, "Tổng quan tuần");
+  assert.equal(card.itemSpacing, 24);
+  assert.equal(card.children.length, 2);
+  assert.equal(card.children[0], save);
+  assert.equal(save.componentProperties["Label#1:0"].value, "Lưu nháp");
+  assert.equal(save.componentProperties.Size.value, "Small", "designer's change survives a patch of another prop");
+  assert.notEqual(card.children[1], badge, "placeholder with new props is rebuilt in place");
+  assert.equal(card.children[1].findOne(n => n.type === "TEXT").characters, "Hot");
+
+  const missing = await plugin.assemble({ action: "update-nodes", key: "upd", set: [{ key: "nope", text: "x" }] });
+  assert.equal(missing.success, false);
+  assert.match(missing.error, /không tìm thấy: nope/);
+});
+
+// ---------------------------------------------------------------------------
+// Design systems with other naming conventions / libraries in another file
+// ---------------------------------------------------------------------------
+function otherDesignSystem() {
+  const mock = createFigmaMock();
+  const page = mock.addPage("Components");
+  const twoTexts = (a, b) => [{ name: a.split("#")[0], characters: "A", propRef: a }, { name: b.split("#")[0], characters: "B", propRef: b }];
+  mock.addComponent(page, {
+    name: "Button",
+    definitions: { "Button label#1:0": { type: "TEXT", defaultValue: "Button" }, "Badge#1:1": { type: "TEXT", defaultValue: "1" } },
+    texts: twoTexts("Button label#1:0", "Badge#1:1")
+  });
+  mock.addComponent(page, {
+    name: "List Item",
+    definitions: { "Primary text#2:0": { type: "TEXT", defaultValue: "A" }, "Secondary text#2:1": { type: "TEXT", defaultValue: "B" } },
+    texts: twoTexts("Primary text#2:0", "Secondary text#2:1")
+  });
+  mock.addComponent(page, {
+    name: "Card",
+    definitions: { "Title#3:0": { type: "TEXT", defaultValue: "T" }, "Body#3:1": { type: "TEXT", defaultValue: "B" } },
+    texts: twoTexts("Title#3:0", "Body#3:1")
+  });
+  return { mock, plugin: loadPlugin(mock) };
+}
+
+test("label goes to the only label-like TEXT prop; ambiguous labels are reported, never dropped silently", async () => {
+  const { mock, plugin } = otherDesignSystem();
+  const result = await plugin.assemble(screenTree([
+    { componentName: "Button", properties: { Label: "Lưu" } },
+    { componentName: "List Item", properties: { Label: "Đơn 1001" } },
+    { componentName: "Card", properties: { Title: "Doanh thu" } }
+  ]));
+  assert.equal(result.success, true, result.error);
+  const [button, item, card] = byId(mock, result.screenId).children;
+  assert.equal(button.componentProperties["Button label#1:0"].value, "Lưu");
+  assert.equal(button.componentProperties["Badge#1:1"].value, "1");
+  assert.equal(item.componentProperties["Primary text#2:0"].value, "A", "two candidates: nothing guessed");
+  assert.equal(card.componentProperties["Title#3:0"].value, "Doanh thu");
+  assert.deepEqual(result.warnings, ['"List Item": không biết ghi "Đơn 1001" vào đâu (không có property Text/Label) — dùng tên property: Primary text, Secondary text']);
+});
+
+test("library components found by key produce no nodeId noise; total misses explain every step", async () => {
+  const mock = createFigmaMock();
+  const library = mock.addPage("Library file");
+  const card = mock.addComponent(library, { name: "Card", key: "lib-card" });
+  mock.libraryComponents.set("lib-card", card);
+  library._children.splice(0); // the component lives in another file
+  const plugin = loadPlugin(mock);
+
+  const found = await plugin.assemble(screenTree([{ componentName: "Card", nodeId: "999:1", componentKey: "lib-card" }]));
+  assert.equal(found.successCount, 1);
+  assert.deepEqual(found.warnings, []);
+
+  const missing = await plugin.assemble(screenTree([{ componentName: "Chip", nodeId: "999:2", componentKey: "unpublished" }]));
+  assert.equal(missing.fallbackCount, 1);
+  assert.deepEqual(missing.warnings, [
+    'Không tìm thấy master component "Chip" (nodeId 999:2 không có trong file này; key không import được (thư viện đã publish và bật trong file này chưa?); không có component tên này trong file) → dựng placeholder.'
+  ]);
+});

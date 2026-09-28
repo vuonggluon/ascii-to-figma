@@ -1,16 +1,86 @@
 // ============================================================================
 // ASCII TO FIGMA PLUGIN CONTROLLER (code.js)
 // Decoupled ASCII-to-Figma UI Kit Assembly Engine
+//
+// - Runs with documentAccess: "dynamic-page": only async node/style/variable APIs.
+// - This file is also embedded verbatim in the Figma Remote MCP script
+//   (packages/core/generator.js), so it must not declare top-level names
+//   `payload`, `__messages`, `__ui` or `__html__`.
 // ============================================================================
 
 figma.showUI(__html__, { width: 330, height: 320, themeColors: true });
 
-// Utility: Convert Hex color to Figma RGB [0..1]
-function hexToRgb(hex) {
-  let clean = hex.replace("#", "");
-  if (clean.length === 3) {
-    clean = clean.split("").map(c => c + c).join("");
+const BASE_FONT_FAMILY = "Inter";
+const DEFAULT_SCREEN_BG = "#F8FAFC";
+// Max summed RGB distance (0..3) for binding a raw color to a Variable / Paint Style: ≈ ±2/255 per channel,
+// so binding never visibly changes a color
+const COLOR_MATCH_TOLERANCE = 0.03;
+const MAX_WARNINGS = 100;
+const CONTAINER_TYPES = ["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME", "STACK"];
+const COUNTER_ALIGN = { START: "MIN", FLEX_START: "MIN", MIN: "MIN", CENTER: "CENTER", END: "MAX", FLEX_END: "MAX", MAX: "MAX", BASELINE: "BASELINE", STRETCH: "MIN" };
+const PRIMARY_ALIGN = { START: "MIN", FLEX_START: "MIN", MIN: "MIN", CENTER: "CENTER", END: "MAX", FLEX_END: "MAX", MAX: "MAX", SPACE_BETWEEN: "SPACE_BETWEEN" };
+const AXIS_LABEL = { horizontal: "ngang", vertical: "dọc" };
+
+// ----------------------------------------------------------------------------
+// Warnings: every recoverable problem is reported back (UI banner + Live Bridge /status)
+// ----------------------------------------------------------------------------
+let assemblyWarnings = [];
+
+function warn(message) {
+  console.warn("[ASCII→Figma]", message);
+  if (assemblyWarnings.includes(message)) return;
+  if (assemblyWarnings.length < MAX_WARNINGS) assemblyWarnings.push(message);
+  else if (assemblyWarnings.length === MAX_WARNINGS) assemblyWarnings.push("… (còn cảnh báo khác đã bị ẩn)");
+}
+
+function errorMessage(err) {
+  return err && err.message ? err.message : String(err);
+}
+
+function isPositiveNumber(value) {
+  return typeof value === "number" && isFinite(value) && value > 0;
+}
+
+function pickString() {
+  for (const value of arguments) {
+    if (typeof value === "string" && value.trim()) return value;
   }
+  return undefined;
+}
+
+function nameTokens(name) {
+  return String(name || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function postProgress(current, total, componentName) {
+  figma.ui.postMessage({ type: "assemble-progress", current, total, componentName });
+}
+
+function postStatus(message) {
+  figma.ui.postMessage({ type: "assemble-progress", message });
+}
+
+function trySizing(node, horizontal, vertical) {
+  try {
+    if (horizontal) node.layoutSizingHorizontal = horizontal;
+    if (vertical) node.layoutSizingVertical = vertical;
+  } catch (e) {
+    warn(`Không đặt được sizing ${horizontal || ""}${vertical ? "/" + vertical : ""} cho "${node.name}": ${errorMessage(e)}`);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Colors
+// ----------------------------------------------------------------------------
+function hexToRgb(hex) {
+  if (typeof hex !== "string") return null;
+  let clean = hex.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(clean)) clean = clean.split("").map(c => c + c).join("");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
   const num = parseInt(clean, 16);
   return {
     r: ((num >> 16) & 255) / 255,
@@ -19,930 +89,334 @@ function hexToRgb(hex) {
   };
 }
 
-// Color Library Cache & Smart Binding Engine (Supporting Variables & Paint Styles)
-let cachedPaintStyles = null;
-let cachedColorVariables = null;
-let resolvedColorVariables = null;
-
-function initColorLibraryCache() {
-  try {
-    cachedPaintStyles = figma.getLocalPaintStyles();
-  } catch (e) {
-    cachedPaintStyles = [];
+function toRgb(color) {
+  if (typeof color === "string") return hexToRgb(color);
+  if (color && typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
+    return { r: color.r, g: color.g, b: color.b };
   }
-  try {
-    if (typeof figma.variables !== "undefined" && typeof figma.variables.getLocalVariables === "function") {
-      cachedColorVariables = figma.variables.getLocalVariables("COLOR");
-    } else {
-      cachedColorVariables = [];
-    }
-  } catch (e) {
-    cachedColorVariables = [];
-  }
-
-  // Resolve variable alias chain to extract base RGBA for matching
-  resolvedColorVariables = [];
-  if (cachedColorVariables && cachedColorVariables.length > 0) {
-    const varsById = {};
-    for (const v of cachedColorVariables) {
-      varsById[v.id] = v;
-    }
-
-    for (const v of cachedColorVariables) {
-      if (!v.valuesByMode) continue;
-      const modeIds = Object.keys(v.valuesByMode);
-      if (modeIds.length === 0) continue;
-
-      let val = v.valuesByMode[modeIds[0]];
-      let depth = 0;
-      while (val && val.type === "VARIABLE_ALIAS" && depth < 10) {
-        depth++;
-        const targetVar = varsById[val.id];
-        if (!targetVar || !targetVar.valuesByMode) break;
-        const targetModes = Object.keys(targetVar.valuesByMode);
-        if (targetModes.length === 0) break;
-        val = targetVar.valuesByMode[targetModes[0]];
-      }
-
-      if (val && typeof val === "object" && typeof val.r === "number") {
-        const isSemantic = v.name.startsWith("background/") ||
-                           v.name.startsWith("border/") ||
-                           v.name.startsWith("label/") ||
-                           v.name.startsWith("layer/") ||
-                           v.name.startsWith("button/") ||
-                           v.name.startsWith("utility/");
-        resolvedColorVariables.push({
-          variable: v,
-          r: val.r,
-          g: val.g,
-          b: val.b,
-          name: v.name,
-          isSemantic
-        });
-      }
-    }
-  }
-}
-
-function findMatchingLibraryColor(rgb, nameHint) {
-  if (!resolvedColorVariables) initColorLibraryCache();
-
-  // 1. Search semantic variables first if nameHint is provided
-  if (nameHint && resolvedColorVariables.length > 0) {
-    const hintLower = nameHint.toLowerCase();
-    let prefix = null;
-    if (hintLower.includes("bg") || hintLower.includes("background")) prefix = "background/";
-    else if (hintLower.includes("border") || hintLower.includes("stroke")) prefix = "border/";
-    else if (hintLower.includes("text") || hintLower.includes("title") || hintLower.includes("label")) prefix = "label/";
-    else if (hintLower.includes("primary") || hintLower.includes("btn") || hintLower.includes("button")) prefix = "button/";
-
-    if (prefix) {
-      for (const item of resolvedColorVariables) {
-        if (item.name.startsWith(prefix)) {
-          const diff = Math.abs(item.r - rgb.r) + Math.abs(item.g - rgb.g) + Math.abs(item.b - rgb.b);
-          if (diff < 0.08) {
-            return { type: "variable", variable: item.variable, name: item.name };
-          }
-        }
-      }
-    }
-
-    // Direct name match
-    for (const item of resolvedColorVariables) {
-      if (item.name.toLowerCase().includes(hintLower)) {
-        const diff = Math.abs(item.r - rgb.r) + Math.abs(item.g - rgb.g) + Math.abs(item.b - rgb.b);
-        if (diff < 0.08) {
-          return { type: "variable", variable: item.variable, name: item.name };
-        }
-      }
-    }
-  }
-
-  // 2. Search local Paint Styles (if any)
-  if (cachedPaintStyles && cachedPaintStyles.length > 0) {
-    for (const style of cachedPaintStyles) {
-      if (style.paints && style.paints.length === 1 && style.paints[0].type === "SOLID") {
-        const pColor = style.paints[0].color;
-        const diff = Math.abs(pColor.r - rgb.r) + Math.abs(pColor.g - rgb.g) + Math.abs(pColor.b - rgb.b);
-        if (diff < 0.05) {
-          return { type: "paintStyle", style: style, name: style.name };
-        }
-      }
-    }
-  }
-
-  // 3. Search closest resolved Color Variable
-  if (resolvedColorVariables && resolvedColorVariables.length > 0) {
-    let bestVar = null;
-    let minDiff = 0.30; // Matches any color to the closest Design System Variable token
-    for (const item of resolvedColorVariables) {
-      const diff = Math.abs(item.r - rgb.r) + Math.abs(item.g - rgb.g) + Math.abs(item.b - rgb.b);
-      if (diff < minDiff) {
-        minDiff = diff;
-        bestVar = item;
-      }
-    }
-    if (bestVar) {
-      return { type: "variable", variable: bestVar.variable, name: bestVar.name };
-    }
-  }
-
   return null;
 }
 
-function applySmartFill(node, hexOrRgb, nameHint) {
-  const rgb = typeof hexOrRgb === "string" ? hexToRgb(hexOrRgb) : hexOrRgb;
-  const match = findMatchingLibraryColor(rgb, nameHint);
-  if (match) {
-    if (match.type === "variable") {
-      try {
-        const boundPaint = figma.variables.setBoundVariableForPaint({ type: "SOLID", color: rgb }, "color", match.variable);
-        node.fills = [boundPaint];
-        return;
-      } catch (e) {
-        try {
-          node.setBoundVariable("fills", match.variable);
-          return;
-        } catch (e2) {}
-      }
-    } else if (match.type === "paintStyle") {
-      node.fillStyleId = match.style.id;
-      return;
-    }
+function rgbToHex(c) {
+  const part = v => Math.round(v * 255).toString(16).padStart(2, "0");
+  return `#${part(c.r)}${part(c.g)}${part(c.b)}`.toUpperCase();
+}
+
+// Color intent (e.g. "label/secondary") recorded when the engine creates a node, used when linking to Variables
+const colorHints = new Map();
+
+function setFillColor(node, color, hint) {
+  const rgb = toRgb(color);
+  if (!rgb) {
+    warn(`Màu không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB)`);
+    return;
   }
   node.fills = [{ type: "SOLID", color: rgb }];
+  if (hint) colorHints.set(`${node.id}:fills`, hint);
 }
 
-function applySmartStroke(node, hexOrRgb, nameHint) {
-  const rgb = typeof hexOrRgb === "string" ? hexToRgb(hexOrRgb) : hexOrRgb;
-  const match = findMatchingLibraryColor(rgb, nameHint);
-  if (match) {
-    if (match.type === "variable") {
-      try {
-        const boundStroke = figma.variables.setBoundVariableForPaint({ type: "SOLID", color: rgb }, "color", match.variable);
-        node.strokes = [boundStroke];
-        return;
-      } catch (e) {
-        try {
-          node.setBoundVariable("strokes", match.variable);
-          return;
-        } catch (e2) {}
-      }
-    } else if (match.type === "paintStyle") {
-      node.strokeStyleId = match.style.id;
-      return;
-    }
+function setStrokeColor(node, color, hint) {
+  const rgb = toRgb(color);
+  if (!rgb) {
+    warn(`Màu viền không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB)`);
+    return;
   }
   node.strokes = [{ type: "SOLID", color: rgb }];
+  if (hint) colorHints.set(`${node.id}:strokes`, hint);
 }
 
-let memoryRegistry = null;
-
 // ----------------------------------------------------------------------------
-// 1. SCANNER MODULE: Scan Components in All Pages / Current Page / Selection
+// Color library: local Paint Styles + COLOR Variables (aliases resolved)
 // ----------------------------------------------------------------------------
-async function handleScanUiKit(options) {
-  const scope = options.scope || "all"; // "all" | "page" | "selection"
-  let pagesToScan = [];
+let colorLibrary = null;
+const SEMANTIC_PREFIX = /^(background|bg|surface|border|stroke|label|text|foreground|fg|layer|button|utility|semantic)\//i;
+const HINT_CATEGORIES = [
+  { pattern: /\b(bg|background|surface|layer)\b/, words: ["background", "bg", "surface", "layer"] },
+  { pattern: /\b(border|stroke|divider|outline)\b/, words: ["border", "stroke", "divider", "outline"] },
+  { pattern: /\b(text|title|label|foreground|fg|muted|heading|caption)\b/, words: ["text", "label", "foreground", "fg", "content"] },
+  { pattern: /\b(success|positive)\b/, words: ["success", "positive"] },
+  { pattern: /\b(error|danger|negative|destructive)\b/, words: ["error", "danger", "negative", "destructive"] },
+  { pattern: /\b(primary|btn|button|accent|brand)\b/, words: ["button", "primary", "accent", "brand"] }
+];
 
-  if (scope === "all" || scope === "document") {
-    pagesToScan = figma.root.children;
-  } else {
-    pagesToScan = [figma.currentPage];
+function firstModeValue(variable) {
+  const modes = variable && variable.valuesByMode ? Object.keys(variable.valuesByMode) : [];
+  return modes.length > 0 ? variable.valuesByMode[modes[0]] : null;
+}
+
+function isAlias(value) {
+  return Boolean(value && value.type === "VARIABLE_ALIAS");
+}
+
+async function resolveColorValue(value, variablesById) {
+  let current = value;
+  for (let depth = 0; depth < 10 && isAlias(current); depth++) {
+    let target = variablesById.get(current.id);
+    if (!target && figma.variables && typeof figma.variables.getVariableByIdAsync === "function") {
+      try {
+        target = await figma.variables.getVariableByIdAsync(current.id);
+      } catch (e) {
+        target = null;
+      }
+      if (target) variablesById.set(target.id, target);
+    }
+    if (!target) return null;
+    current = firstModeValue(target);
+  }
+  return current && typeof current.r === "number" ? current : null;
+}
+
+async function loadColorLibrary() {
+  const library = { paintStyles: [], variables: [] };
+  try {
+    library.paintStyles = await figma.getLocalPaintStylesAsync();
+  } catch (e) {
+    warn(`Không đọc được Paint Styles: ${errorMessage(e)}`);
   }
 
-  const registry = {
-    metadata: {
-      scannedAt: new Date().toISOString(),
-      fileName: figma.root.name,
-      scope: scope,
-      totalPagesScanned: pagesToScan.length,
-      pageNames: pagesToScan.map(p => p.name)
-    },
-    components: {}
+  let localVariables = [];
+  try {
+    if (figma.variables && typeof figma.variables.getLocalVariablesAsync === "function") {
+      localVariables = await figma.variables.getLocalVariablesAsync("COLOR");
+    }
+  } catch (e) {
+    warn(`Không đọc được Color Variables: ${errorMessage(e)}`);
+  }
+
+  const variablesById = new Map(localVariables.map(v => [v.id, v]));
+  for (const variable of localVariables) {
+    const raw = firstModeValue(variable);
+    const color = await resolveColorValue(raw, variablesById);
+    if (!color) continue;
+    library.variables.push({
+      variable,
+      name: variable.name,
+      r: color.r,
+      g: color.g,
+      b: color.b,
+      // Semantic tokens alias a primitive (or follow a semantic naming scheme)
+      isSemantic: isAlias(raw) || SEMANTIC_PREFIX.test(variable.name),
+      tokens: variable.name.toLowerCase().split(/[\/\s._-]+/)
+    });
+  }
+
+  colorLibrary = library;
+  return library;
+}
+
+function colorDistance(a, b) {
+  return Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+}
+
+function findMatchingLibraryColor(rgb, hint) {
+  if (!colorLibrary || !rgb) return null;
+  const hintLower = String(hint || "").toLowerCase();
+  const category = HINT_CATEGORIES.find(c => c.pattern.test(hintLower));
+  const inCategory = item => Boolean(category) && item.tokens.some(t => category.words.includes(t));
+
+  const close = colorLibrary.variables
+    .map(item => ({ item, distance: colorDistance(item, rgb) }))
+    .filter(c => c.distance <= COLOR_MATCH_TOLERANCE);
+
+  const pickVariable = predicate => {
+    let best = null;
+    for (const candidate of close) {
+      if (predicate(candidate.item) && (!best || candidate.distance < best.distance)) best = candidate;
+    }
+    return best ? { type: "variable", variable: best.item.variable, name: best.item.name } : null;
   };
 
-  const foundComponents = [];
-
-  function traverse(node, currentPgName) {
-    if (node.type === "COMPONENT_SET") {
-      const variants = {};
-      // Extract variant axes and options
-      for (const child of node.children) {
-        if (child.type === "COMPONENT" && child.variantProperties) {
-          for (const [propName, propVal] of Object.entries(child.variantProperties)) {
-            if (!variants[propName]) variants[propName] = [];
-            if (!variants[propName].includes(propVal)) {
-              variants[propName].push(propVal);
-            }
-          }
-        }
+  const pickPaintStyle = () => {
+    for (const style of colorLibrary.paintStyles) {
+      const paints = style.paints;
+      if (paints && paints.length === 1 && paints[0].type === "SOLID" && colorDistance(paints[0].color, rgb) <= COLOR_MATCH_TOLERANCE) {
+        return { type: "paintStyle", style, name: style.name };
       }
-
-      const defaultVariant = node.defaultVariant || node.children[0];
-      const entry = {
-        name: node.name,
-        type: "COMPONENT_SET",
-        id: node.id,
-        key: node.key,
-        pageName: currentPgName,
-        defaultWidth: defaultVariant ? defaultVariant.width : node.width,
-        defaultHeight: defaultVariant ? defaultVariant.height : node.height,
-        hasAutoLayout: defaultVariant ? defaultVariant.layoutMode !== "NONE" : false,
-        variants: variants,
-        exposedProps: Object.keys(node.componentPropertyDefinitions || {})
-      };
-
-      registry.components[node.name] = entry;
-      foundComponents.push(entry);
-      return; // Do not traverse into component set children individually
     }
+    return null;
+  };
 
-    if (node.type === "COMPONENT" && node.parent.type !== "COMPONENT_SET") {
-      const entry = {
-        name: node.name,
-        type: "COMPONENT",
-        id: node.id,
-        key: node.key,
-        pageName: currentPgName,
-        defaultWidth: node.width,
-        defaultHeight: node.height,
-        hasAutoLayout: node.layoutMode !== "NONE",
-        exposedProps: Object.keys(node.componentPropertyDefinitions || {})
-      };
+  return pickVariable(i => i.isSemantic && inCategory(i)) ||
+    pickVariable(inCategory) ||
+    pickPaintStyle() ||
+    pickVariable(i => i.isSemantic) ||
+    pickVariable(() => true);
+}
 
-      registry.components[node.name] = entry;
-      foundComponents.push(entry);
+// ----------------------------------------------------------------------------
+// Color linking: bind raw fills/strokes to library Variables / Paint Styles.
+// Never enters INSTANCE nodes — their internals belong to the master component.
+// ----------------------------------------------------------------------------
+function isVectorLike(node) {
+  return ["VECTOR", "BOOLEAN_OPERATION", "STAR", "ELLIPSE", "LINE", "POLYGON"].includes(node.type);
+}
+
+function isIllustrationName(node) {
+  const nameLower = (node.name || "").toLowerCase();
+  return nameLower.includes("illustration") || nameLower.includes("chart dot");
+}
+
+async function linkPaints(node, prop, stats) {
+  const paints = node[prop];
+  if (!Array.isArray(paints) || paints.length === 0) return;
+  const styleId = prop === "fills" ? node.fillStyleId : node.strokeStyleId;
+  if (styleId) return;
+
+  const hint = colorHints.get(`${node.id}:${prop}`) || (prop === "strokes" ? "border" : node.type === "TEXT" ? "text" : node.name);
+  let changed = false;
+  const next = [];
+  for (const paint of paints) {
+    if (paint.type !== "SOLID" || (paint.boundVariables && paint.boundVariables.color)) {
+      next.push(paint);
+      continue;
+    }
+    const match = findMatchingLibraryColor(paint.color, hint);
+    if (match && match.type === "variable") {
+      try {
+        next.push(figma.variables.setBoundVariableForPaint(paint, "color", match.variable));
+        changed = true;
+        stats.updated++;
+        continue;
+      } catch (e) {
+        warn(`Không gắn được Variable "${match.name}" cho "${node.name}": ${errorMessage(e)}`);
+      }
+    } else if (match && match.type === "paintStyle" && paints.length === 1) {
+      try {
+        if (prop === "fills") await node.setFillStyleIdAsync(match.style.id);
+        else await node.setStrokeStyleIdAsync(match.style.id);
+        stats.updated++;
+        return;
+      } catch (e) {
+        warn(`Không gắn được Paint Style "${match.name}" cho "${node.name}": ${errorMessage(e)}`);
+      }
+    }
+    next.push(paint);
+  }
+  if (changed) node[prop] = next;
+}
+
+async function linkColorsInTree(node, stats) {
+  if (node.type === "INSTANCE") {
+    stats.skippedInstances++;
+    return;
+  }
+  if (!isVectorLike(node) && !isIllustrationName(node)) {
+    await linkPaints(node, "fills", stats);
+    await linkPaints(node, "strokes", stats);
+  }
+  if ("children" in node) {
+    for (const child of node.children) await linkColorsInTree(child, stats);
+  }
+}
+
+async function linkColors(targetNode) {
+  if (!colorLibrary) await loadColorLibrary();
+  const stats = { updated: 0, skippedInstances: 0 };
+  await linkColorsInTree(targetNode, stats);
+  return stats;
+}
+
+async function resolveTargetNode(nodeId) {
+  if (nodeId) {
+    const found = await getNodeByIdSafe(nodeId);
+    if (found) return found;
+    warn(`Không tìm thấy node ${nodeId} → dùng layer đang chọn`);
+  }
+  return figma.currentPage.selection[0] || null;
+}
+
+async function handleLinkColors(options) {
+  assemblyWarnings = [];
+  try {
+    const target = await resolveTargetNode(options.nodeId);
+    if (!target) {
+      figma.ui.postMessage({ type: "link-colors-complete", success: false, error: "Vui lòng chọn một frame màn hình để chuẩn hóa màu." });
       return;
     }
-
-    if ("children" in node) {
-      for (const child of node.children) {
-        traverse(child, currentPgName);
-      }
-    }
+    await loadColorLibrary();
+    const stats = await linkColors(target);
+    figma.ui.postMessage({
+      type: "link-colors-complete",
+      success: true,
+      updatedCount: stats.updated,
+      skippedInstances: stats.skippedInstances,
+      nodeName: target.name,
+      warnings: assemblyWarnings.slice()
+    });
+  } catch (e) {
+    figma.ui.postMessage({ type: "link-colors-complete", success: false, error: errorMessage(e), warnings: assemblyWarnings.slice() });
   }
-
-  if (scope === "selection" && figma.currentPage.selection.length > 0) {
-    for (const n of figma.currentPage.selection) {
-      traverse(n, figma.currentPage.name);
-    }
-  } else {
-    for (const page of pagesToScan) {
-      if (typeof page.loadAsync === "function") {
-        await page.loadAsync();
-      }
-      traverse(page, page.name);
-    }
-  }
-
-  // Cache registry into memory for instant component lookup by name
-  memoryRegistry = {};
-  for (const [name, comp] of Object.entries(registry.components)) {
-    memoryRegistry[name.toLowerCase()] = comp;
-  }
-
-  figma.ui.postMessage({
-    type: "ui-kit-scanned",
-    count: foundComponents.length,
-    pagesCount: pagesToScan.length,
-    registry: registry
-  });
-}
-
-// ----------------------------------------------------------------------------
-// Fast & Safe Node Lookup across pages without loading unnecessary pages
-// ----------------------------------------------------------------------------
-async function getNodeByIdSafe(nodeId) {
-  if (!nodeId) return null;
-  try {
-    if (typeof figma.getNodeByIdAsync === "function") {
-      return await figma.getNodeByIdAsync(nodeId);
-    }
-    return figma.getNodeById(nodeId);
-  } catch (err) {
-    return null;
-  }
-}
-
-// ----------------------------------------------------------------------------
-// Icon Master Component Resolver
-// ----------------------------------------------------------------------------
-async function findIconComponent(iconName) {
-  if (!iconName) return null;
-  const clean = String(iconName).toLowerCase().replace(/^[↳►↪︎\s]+/, "").trim();
-
-  // 1. Static dictionary of known icons from VOIT DS
-  const KNOWN_ICONS = {
-    "add": "14410:72144",
-    "plus": "14410:72144",
-    "close": "14410:72295",
-    "search": "14410:72772",
-    "ios_share": "14410:72517",
-    "download": "14410:72355"
-  };
-  if (KNOWN_ICONS[clean]) {
-    const found = await getNodeByIdSafe(KNOWN_ICONS[clean]);
-    if (found) return found;
-  }
-
-  // 2. Check memoryRegistry if available
-  if (memoryRegistry && memoryRegistry[clean]) {
-    const found = await getNodeByIdSafe(memoryRegistry[clean].id);
-    if (found) return found;
-  }
-
-  // 3. Search in Pages (specifically 'Icons' page first)
-  const iconsPage = figma.root.children.find(p => p.name.toLowerCase().includes("icon"));
-  if (iconsPage) {
-    if (typeof iconsPage.loadAsync === "function") {
-      await iconsPage.loadAsync();
-    }
-    const found = iconsPage.findOne(n =>
-      (n.type === "COMPONENT" || n.type === "COMPONENT_SET") &&
-      n.name.toLowerCase() === clean
-    );
-    if (found) return found;
-  }
-
-  // 4. Current page search
-  const foundInCurrent = figma.currentPage.findOne(n =>
-    (n.type === "COMPONENT" || n.type === "COMPONENT_SET") &&
-    n.name.toLowerCase() === clean
-  );
-  if (foundInCurrent) return foundInCurrent;
-
-  return null;
-}
-
-// ----------------------------------------------------------------------------
-// Reusable Component Instance Resolver
-// ----------------------------------------------------------------------------
-async function resolveComponentInstance(item) {
-  let masterComponent = null;
-
-  // 0. Direct Fallback Check: StatCard, Metric, TransactionRow, Sidebar, or explicit isFallback
-  const isFallbackExplicit = item.isFallback === true ||
-    (item.componentName && /^(statcard|stat|metric|containercard|transactionrow|transaction|custombutton|actionbutton|chartlegend)$/i.test(item.componentName.trim()));
-
-  if (!isFallbackExplicit || item.nodeId) {
-    // 1. Try finding by nodeId (fastest & targeted - loads ONLY that specific page)
-    if (item.nodeId) {
-      try {
-        const found = await getNodeByIdSafe(item.nodeId);
-        if (found && (found.type === "COMPONENT" || found.type === "COMPONENT_SET")) {
-          masterComponent = found.type === "COMPONENT_SET" ? (found.defaultVariant || found.children[0]) : found;
-        }
-      } catch (e) {}
-    }
-
-    // 2. Try finding by componentKey (from Library or same file)
-    if (!masterComponent && item.componentKey) {
-      try {
-        masterComponent = await figma.importComponentByKeyAsync(item.componentKey);
-      } catch (e) {}
-    }
-
-    // 3. Fast lookup: Check memory registry from prior scan or current page ONLY
-    if (!masterComponent && item.componentName) {
-      const lowerName = item.componentName.toLowerCase().trim();
-
-      // 3a. Check cached memory registry
-      if (memoryRegistry && memoryRegistry[lowerName]) {
-        const regEntry = memoryRegistry[lowerName];
-        const found = await getNodeByIdSafe(regEntry.id);
-        if (found && (found.type === "COMPONENT" || found.type === "COMPONENT_SET")) {
-          masterComponent = found.type === "COMPONENT_SET" ? (found.defaultVariant || found.children[0]) : found;
-        }
-      }
-
-      // 3b. Check current page ONLY (0 cross-page traversal)
-      if (!masterComponent) {
-        const found = figma.currentPage.findOne(n =>
-          (n.type === "COMPONENT" || n.type === "COMPONENT_SET") &&
-          n.name.toLowerCase() === lowerName
-        );
-        if (found) {
-          masterComponent = found.type === "COMPONENT_SET" ? (found.defaultVariant || found.children[0]) : found;
-        }
-      }
-    }
-  }
-
-  // If Master Component found, create instance
-  if (masterComponent && masterComponent.createInstance) {
-    const instance = masterComponent.createInstance();
-    if (item.x !== undefined) instance.x = item.x;
-    if (item.y !== undefined) instance.y = item.y;
-
-    const targetW = item.width || (item.sizing && item.sizing.width);
-    const targetH = item.height || (item.sizing && item.sizing.height);
-    if (targetW && targetH && instance.resizingStopped !== true) {
-      try {
-        instance.resize(targetW, targetH);
-      } catch (e) {}
-    } else if (targetW && instance.resizingStopped !== true) {
-      try {
-        instance.resize(targetW, instance.height);
-      } catch (e) {}
-    }
-
-    // Apply component properties with smart fuzzy match & button label handling
-    if (item.properties && instance.setProperties) {
-      try {
-        const availableProps = instance.componentProperties || {};
-        const propsToSet = {};
-
-        // 1. Smart Icon & Label detection:
-        let iconToSwap = item.properties.icon || item.properties.iconLeading || item.properties.iconLeft || item.icon;
-        let rawLabel = item.properties.label || item.properties.Label || item.properties.title || item.properties.Title || item.properties.text;
-        let labelVal = rawLabel;
-
-        // Auto-detect "+" in button text: If label starts with "+" (e.g. "+ Chuyển Tiền" or "+ Thêm Thẻ Mới"), auto-pick icon "add" and strip "+" from text!
-        if (typeof rawLabel === "string" && /^\+\s*/.test(rawLabel.trim())) {
-          if (!iconToSwap) iconToSwap = "add";
-          labelVal = rawLabel.trim().replace(/^\+\s*/, "");
-        }
-
-        // Apply Icon Leading / Trailing toggles
-        for (const k of Object.keys(availableProps)) {
-          const clean = k.split("#")[0].replace(/^[↳►↪︎\s]+/, "").toLowerCase();
-          if (clean === "icon leading" || clean === "leading icon") {
-            if (iconToSwap || item.properties["Icon Leading"] === true || item.properties.iconLeading === true) {
-              propsToSet[k] = true;
-            } else {
-              propsToSet[k] = false;
-            }
-          }
-          if (clean === "icon trailing" || clean === "trailing icon") {
-            if (item.properties["Icon Trailing"] === true || item.properties.iconTrailing === true) {
-              propsToSet[k] = true;
-            } else {
-              propsToSet[k] = false;
-            }
-          }
-        }
-
-        // Apply text label
-        if (labelVal && typeof labelVal === "string") {
-          for (const k of Object.keys(availableProps)) {
-            const propDef = availableProps[k];
-            const clean = k.split("#")[0].replace(/^[↳►↪︎\s]+/, "").toLowerCase();
-            if (clean === "text" || clean === "label") {
-              if (propDef.type === "BOOLEAN") {
-                propsToSet[k] = true;
-              } else if (propDef.type === "TEXT") {
-                propsToSet[k] = labelVal;
-              }
-            }
-          }
-        }
-
-        // 2. Standard property loop
-        for (const [userKey, userValue] of Object.entries(item.properties)) {
-          if (userKey === "label" || userKey === "variant" || userKey === "bg") continue;
-          if (userKey in availableProps) {
-            propsToSet[userKey] = userValue;
-            continue;
-          }
-
-          const cleanUserKey = userKey.toLowerCase().replace(/^[↳►↪︎\s]+/, "").trim();
-          let matchedKey = null;
-
-          for (const compPropKey of Object.keys(availableProps)) {
-            const baseName = compPropKey.split("#")[0].trim();
-            const cleanBaseName = baseName.toLowerCase().replace(/^[↳►↪︎\s]+/, "").trim();
-
-            if (baseName.toLowerCase() === userKey.toLowerCase() || cleanBaseName === cleanUserKey) {
-              matchedKey = compPropKey;
-              break;
-            }
-          }
-
-          if (matchedKey) {
-            const propDef = availableProps[matchedKey];
-            if (propDef.type === "BOOLEAN") {
-              propsToSet[matchedKey] = (userValue === true || userValue === "true");
-            } else if (propDef.type === "TEXT" || propDef.type === "VARIANT") {
-              propsToSet[matchedKey] = String(userValue);
-            } else {
-              propsToSet[matchedKey] = userValue;
-            }
-          }
-        }
-
-        if (Object.keys(propsToSet).length > 0) {
-          try {
-            const textNodes = instance.findAll(n => n.type === "TEXT");
-            for (const tn of textNodes) {
-              if (tn.fontName && typeof tn.fontName === "object" && tn.fontName.family) {
-                try { await figma.loadFontAsync(tn.fontName); } catch (e) {}
-              }
-            }
-            instance.setProperties(propsToSet);
-          } catch (setPropErr) {
-            console.warn("Could not set properties on instance:", setPropErr);
-          }
-        }
-
-        // Direct single text layer override verification
-        if (labelVal && typeof labelVal === "string") {
-          const textNodes = instance.findAll(n => n.type === "TEXT");
-          if (textNodes.length === 1 && textNodes[0].characters !== labelVal) {
-            try {
-              if (textNodes[0].fontName && typeof textNodes[0].fontName === "object") {
-                await figma.loadFontAsync(textNodes[0].fontName);
-              }
-              textNodes[0].characters = labelVal;
-            } catch (tnErr) {}
-          }
-        }
-
-        // 3. Perform component swap for Leading Icon if specified
-        if (iconToSwap) {
-          try {
-            const iconComp = await findIconComponent(iconToSwap);
-            if (iconComp) {
-              const compToSwap = iconComp.type === "COMPONENT_SET"
-                ? (iconComp.findChild(c => c.name.includes("Outlined") || c.name.includes("Filled")) || iconComp.defaultVariant || iconComp.children[0])
-                : iconComp;
-
-              if (compToSwap && (compToSwap.type === "COMPONENT" || compToSwap.type === "COMPONENT_SET")) {
-                const iconLeadingShell = instance.findOne(n => n.name === "Icon Leading");
-                let iconInst = null;
-                if (iconLeadingShell) {
-                  const nested = iconLeadingShell.findAll(n => n.type === "INSTANCE");
-                  if (nested.length > 0) iconInst = nested[0];
-                  else iconInst = iconLeadingShell.findOne(n => n.name === "circle" || n.name === "Icon");
-                }
-                if (!iconInst) {
-                  iconInst = instance.findOne(n => n.name === "circle" || (n.type === "INSTANCE" && n.name !== "Icon Leading" && n.name !== "Icon Trailing"));
-                }
-
-                if (iconInst && typeof iconInst.swapComponent === "function") {
-                  const origW = iconInst.width;
-                  const origH = iconInst.height;
-                  const finalComp = compToSwap.type === "COMPONENT_SET" ? (compToSwap.defaultVariant || compToSwap.children[0]) : compToSwap;
-                  iconInst.swapComponent(finalComp);
-                  if (origW && origH) {
-                    try { iconInst.resize(origW, origH); } catch (e) {}
-                  }
-
-                  // Match icon vector fills to button text color
-                  const textNode = instance.findOne(n => n.type === "TEXT");
-                  if (textNode && textNode.fills && textNode.fills.length > 0 && textNode.fills[0].color) {
-                    const textColor = textNode.fills[0].color;
-                    const vectorNodes = iconInst.findAll(n => "fills" in n);
-                    for (const vn of vectorNodes) {
-                      applySmartFill(vn, textColor);
-                    }
-                  }
-                }
-              }
-            }
-          } catch (swapErr) {
-            console.warn("Icon swap failed:", swapErr);
-          }
-        }
-      } catch (e) {
-        console.warn("Could not set properties on instance:", e);
-      }
-    }
-
-    // Apply direct text overrides / segment labels
-    const overrides = item.textOverrides || item.labels || item.segments;
-    if (overrides && Array.isArray(overrides)) {
-      try {
-        const textNodes = instance.findAll(n => n.type === "TEXT");
-        for (let tIdx = 0; tIdx < Math.min(overrides.length, textNodes.length); tIdx++) {
-          try {
-            const tn = textNodes[tIdx];
-            if (tn.fontName && typeof tn.fontName === "object" && tn.fontName.family) {
-              await figma.loadFontAsync(tn.fontName);
-            }
-            tn.characters = String(overrides[tIdx]);
-          } catch (singleErr) {
-            console.warn(`Text override failed at index ${tIdx}:`, singleErr);
-          }
-        }
-      } catch (tErr) {}
-    }
-
-    return { node: instance, isMaster: true };
-  }
-
-  // Fallback
-  const placeholder = createFallbackComponent(item);
-  if (item.x !== undefined) placeholder.x = item.x;
-  if (item.y !== undefined) placeholder.y = item.y;
-  return { node: placeholder, isMaster: false };
-}
-
-// ----------------------------------------------------------------------------
-// 2-PASS BOTTOM-UP HIERARCHICAL AUTOLAYOUT ENGINE
-// ----------------------------------------------------------------------------
-async function assembleHierarchicalAutoLayout(payload, root) {
-  const pendingFillList = [];
-  let successCount = 0;
-  let fallbackCount = 0;
-
-  async function buildNode(spec) {
-    if (!spec) return null;
-
-    // A. Leaf Instance (Component or Fallback)
-    if (spec.componentName || spec.type === "INSTANCE") {
-      const res = await resolveComponentInstance(spec);
-      if (!res || !res.node) return null;
-      if (res.isMaster) successCount++; else fallbackCount++;
-
-      const sizing = spec.sizing || {};
-      if (sizing.horizontal === "FILL" || sizing.vertical === "FILL") {
-        pendingFillList.push({
-          node: res.node,
-          horizontal: sizing.horizontal,
-          vertical: sizing.vertical
-        });
-      }
-      return res.node;
-    }
-
-    // B. Container / Row / Column Frame
-    const frame = figma.createFrame();
-    frame.name = spec.name || (spec.direction === "HORIZONTAL" || spec.type === "ROW" ? "Row" : "Column");
-    const isHorizontal = spec.direction === "HORIZONTAL" || spec.type === "ROW";
-    frame.layoutMode = isHorizontal ? "HORIZONTAL" : "VERTICAL";
-
-    // Padding
-    if (Array.isArray(spec.padding)) {
-      frame.paddingTop = spec.padding[0] || 0;
-      frame.paddingRight = spec.padding[1] !== undefined ? spec.padding[1] : (spec.padding[0] || 0);
-      frame.paddingBottom = spec.padding[2] !== undefined ? spec.padding[2] : (spec.padding[0] || 0);
-      frame.paddingLeft = spec.padding[3] !== undefined ? spec.padding[3] : (spec.padding[1] !== undefined ? spec.padding[1] : (spec.padding[0] || 0));
-    } else if (typeof spec.padding === "number") {
-      frame.paddingTop = spec.padding;
-      frame.paddingRight = spec.padding;
-      frame.paddingBottom = spec.padding;
-      frame.paddingLeft = spec.padding;
-    } else {
-      frame.paddingTop = 0;
-      frame.paddingRight = 0;
-      frame.paddingBottom = 0;
-      frame.paddingLeft = 0;
-    }
-
-    // Gap
-    frame.itemSpacing = spec.gap !== undefined ? spec.gap : 16;
-
-    // Alignment
-    if (spec.alignItems === "CENTER") frame.counterAxisAlignItems = "CENTER";
-    else if (spec.alignItems === "END" || spec.alignItems === "FLEX_END") frame.counterAxisAlignItems = "MAX";
-    else if (spec.alignItems === "BASELINE") frame.counterAxisAlignItems = "BASELINE";
-    else frame.counterAxisAlignItems = "MIN";
-
-    if (spec.justifyContent === "SPACE_BETWEEN") frame.primaryAxisAlignItems = "SPACE_BETWEEN";
-    else if (spec.justifyContent === "CENTER") frame.primaryAxisAlignItems = "CENTER";
-    else if (spec.justifyContent === "END" || spec.justifyContent === "FLEX_END") frame.primaryAxisAlignItems = "MAX";
-    else frame.primaryAxisAlignItems = "MIN";
-
-    // Appearance
-    if (spec.bg) {
-      applySmartFill(frame, spec.bg);
-    } else {
-      frame.fills = [];
-    }
-    if (spec.cornerRadius) frame.cornerRadius = spec.cornerRadius;
-    if (spec.strokeColor) {
-      applySmartStroke(frame, spec.strokeColor);
-      frame.strokeWeight = spec.strokeWeight || 1;
-    }
-
-    // PASS 1: Build & append all children FIRST (Bottom-Up)
-    for (const childSpec of (spec.children || [])) {
-      try {
-        const childNode = await buildNode(childSpec);
-        if (childNode) {
-          frame.appendChild(childNode);
-        }
-      } catch (childErr) {
-        console.warn(`[AutoLayout] Error building child "${childSpec.name || childSpec.componentName}":`, childErr);
-      }
-    }
-
-    // Initial safe sizing: default to HUG or FIXED
-    const sizing = spec.sizing || {};
-    if (sizing.horizontal === "FIXED" && sizing.width) {
-      frame.layoutSizingHorizontal = "FIXED";
-      frame.resize(sizing.width, frame.height);
-    } else {
-      frame.layoutSizingHorizontal = "HUG";
-    }
-
-    if (sizing.vertical === "FIXED" && sizing.height) {
-      frame.layoutSizingVertical = "FIXED";
-      frame.resize(frame.width, sizing.height);
-    } else {
-      frame.layoutSizingVertical = "HUG";
-    }
-
-    // If FILL is desired, defer to Pass 2
-    if (sizing.horizontal === "FILL" || sizing.vertical === "FILL") {
-      pendingFillList.push({
-        node: frame,
-        horizontal: sizing.horizontal,
-        vertical: sizing.vertical
-      });
-    }
-
-    return frame;
-  }
-
-  // Setup Root Screen Frame with AutoLayout
-  const screenData = payload.screen || {};
-  const isHorizontalRoot = screenData.layoutMode === "HORIZONTAL" || (payload.layout && payload.layout.direction === "HORIZONTAL");
-  root.layoutMode = isHorizontalRoot ? "HORIZONTAL" : "VERTICAL";
-  root.itemSpacing = screenData.gap || 0;
-  root.paddingTop = 0;
-  root.paddingRight = 0;
-  root.paddingBottom = 0;
-  root.paddingLeft = 0;
-  root.resize(screenData.width || 1440, screenData.height || 960);
-  if (root.parent && root.parent.type !== "PAGE" && root.parent.layoutMode && root.parent.layoutMode !== "NONE") {
-    try { root.layoutSizingHorizontal = "FIXED"; } catch (e) {}
-  }
-
-  // PASS 1: Build tree
-  const treeRoot = payload.layout || payload.tree;
-  if (treeRoot.type === "SCREEN" || treeRoot.isRootContainer) {
-    for (const childSpec of (treeRoot.children || [])) {
-      const childNode = await buildNode(childSpec);
-      if (childNode) {
-        root.appendChild(childNode);
-      }
-    }
-  } else {
-    const rootNode = await buildNode(treeRoot);
-    if (rootNode) {
-      root.appendChild(rootNode);
-    }
-  }
-
-  // PASS 2: Top-Down Resolution of FILL constraints
-  for (const item of pendingFillList) {
-    const { node, horizontal, vertical } = item;
-    if (node.parent && node.parent.layoutMode && node.parent.layoutMode !== "NONE") {
-      try {
-        if (horizontal === "FILL") {
-          node.layoutSizingHorizontal = "FILL";
-        }
-        if (vertical === "FILL") {
-          node.layoutSizingVertical = "FILL";
-        }
-      } catch (sizingErr) {
-        console.warn(`[AutoLayout Pass 2] Could not set FILL on ${node.name}:`, sizingErr);
-      }
-    }
-  }
-
-  return { successCount, fallbackCount, totalInstances: successCount + fallbackCount };
 }
 
 // ----------------------------------------------------------------------------
 // Color Inspector Utility: Diagnose Raw Fills vs Paint Styles vs Variables
 // ----------------------------------------------------------------------------
-async function inspectColors(nodeId) {
-  initColorLibraryCache();
-  const targetNode = await getNodeByIdSafe(nodeId);
-  if (!targetNode) {
-    return { error: `Node ${nodeId} not found` };
-  }
+async function inspectColors(targetNode) {
+  const library = colorLibrary || await loadColorLibrary();
+  const paintStyles = library.paintStyles.map(s => ({
+    id: s.id,
+    name: s.name,
+    hex: s.paints && s.paints.length > 0 && s.paints[0].type === "SOLID" ? rgbToHex(s.paints[0].color) : null
+  }));
+  const variables = library.variables.map(v => ({
+    id: v.variable.id,
+    name: v.name,
+    resolvedType: v.variable.resolvedType,
+    hex: rgbToHex(v),
+    isSemantic: v.isSemantic
+  }));
 
-  // 1. Gather all local paint styles
-  const paintStyles = (cachedPaintStyles || []).map(s => {
-    let hex = null;
-    if (s.paints && s.paints.length > 0 && s.paints[0].type === "SOLID") {
-      const c = s.paints[0].color;
-      hex = `#${Math.round(c.r * 255).toString(16).padStart(2, '0')}${Math.round(c.g * 255).toString(16).padStart(2, '0')}${Math.round(c.b * 255).toString(16).padStart(2, '0')}`.toUpperCase();
-    }
-    return { id: s.id, name: s.name, hex };
-  });
-
-  // 2. Gather all local color variables
-  let variables = [];
-  try {
-    if (typeof figma.variables !== "undefined" && typeof figma.variables.getLocalVariables === "function") {
-      const vars = figma.variables.getLocalVariables("COLOR");
-      variables = vars.map(v => {
-        let hex = null;
-        try {
-          const modeId = Object.keys(v.valuesByMode)[0];
-          const val = v.valuesByMode[modeId];
-          if (val && typeof val === "object" && "r" in val) {
-            hex = `#${Math.round(val.r * 255).toString(16).padStart(2, '0')}${Math.round(val.g * 255).toString(16).padStart(2, '0')}${Math.round(val.b * 255).toString(16).padStart(2, '0')}`.toUpperCase();
-          }
-        } catch (ve) {}
-        return { id: v.id, name: v.name, resolvedType: v.resolvedType, hex };
-      });
-    }
-  } catch (e) {}
-
-  // 3. Gather all variable collections
   let collections = [];
   try {
-    if (typeof figma.variables !== "undefined" && typeof figma.variables.getLocalVariableCollections === "function") {
-      collections = figma.variables.getLocalVariableCollections().map(c => ({ id: c.id, name: c.name, modes: c.modes }));
+    if (figma.variables && typeof figma.variables.getLocalVariableCollectionsAsync === "function") {
+      collections = (await figma.variables.getLocalVariableCollectionsAsync()).map(c => ({ id: c.id, name: c.name, modes: c.modes }));
     }
-  } catch (e) {}
+  } catch (e) {
+    warn(`Không đọc được Variable Collections: ${errorMessage(e)}`);
+  }
 
-  // 4. Traverse targetNode and inspect every layer
   const rawLayers = [];
   const styledLayers = [];
   const boundVarLayers = [];
   let totalNodesChecked = 0;
 
-  function toHex(c) {
-    return `#${Math.round(c.r * 255).toString(16).padStart(2, '0')}${Math.round(c.g * 255).toString(16).padStart(2, '0')}${Math.round(c.b * 255).toString(16).padStart(2, '0')}`.toUpperCase();
-  }
-
   function isIllustrationOrIcon(node) {
-    if (node.type === "VECTOR" || node.type === "BOOLEAN_OPERATION" || node.type === "STAR" || node.type === "ELLIPSE" || node.type === "LINE") {
-      return true;
-    }
+    if (isVectorLike(node)) return true;
     const nameLower = (node.name || "").toLowerCase();
-    if (nameLower.includes("icon") || nameLower.includes("illustration") || nameLower.includes("vector") || nameLower.includes("avatar")) {
-      return true;
-    }
-    return false;
+    return ["icon", "illustration", "vector", "avatar"].some(word => nameLower.includes(word));
   }
 
-  function traverse(node, pathStr) {
+  function inspectPaints(node, prop, currentPath, insideInstance) {
+    const paints = node[prop];
+    if (!Array.isArray(paints)) return;
+    const styleId = prop === "fills" ? node.fillStyleId : node.strokeStyleId;
+    const label = prop === "fills" ? "fill" : "stroke";
+    for (const paint of paints) {
+      if (paint.type !== "SOLID") continue;
+      const base = { path: currentPath, id: node.id, type: node.type, prop: label, hex: rgbToHex(paint.color), insideInstance };
+      const boundVar = (paint.boundVariables && paint.boundVariables.color) || (node.boundVariables && node.boundVariables[prop]);
+      if (styleId) {
+        const style = paintStyles.find(p => p.id === styleId);
+        styledLayers.push({ ...base, styleName: style ? style.name : styleId });
+      } else if (boundVar) {
+        boundVarLayers.push({ ...base, boundVar });
+      } else {
+        rawLayers.push({ ...base, isIllustration: isIllustrationOrIcon(node) });
+      }
+    }
+  }
+
+  function traverse(node, pathStr, insideInstance) {
     totalNodesChecked++;
     const currentPath = pathStr ? `${pathStr} > ${node.name}` : node.name;
-    const isIllustration = isIllustrationOrIcon(node);
-
-    // Inspect fills
-    if ("fills" in node && Array.isArray(node.fills)) {
-      for (const fill of node.fills) {
-        if (fill.type === "SOLID") {
-          const hex = toHex(fill.color);
-          const hasStyle = Boolean(node.fillStyleId);
-          let styleName = null;
-          if (hasStyle) {
-            const st = paintStyles.find(p => p.id === node.fillStyleId);
-            styleName = st ? st.name : node.fillStyleId;
-          }
-
-          let boundVar = null;
-          if (node.boundVariables && node.boundVariables.fills) {
-            boundVar = node.boundVariables.fills;
-          }
-
-          if (hasStyle) {
-            styledLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "fill", hex, styleName });
-          } else if (boundVar) {
-            boundVarLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "fill", hex, boundVar });
-          } else {
-            rawLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "fill", hex, isIllustration });
-          }
-        }
-      }
-    }
-
-    // Inspect strokes
-    if ("strokes" in node && Array.isArray(node.strokes)) {
-      for (const stroke of node.strokes) {
-        if (stroke.type === "SOLID") {
-          const hex = toHex(stroke.color);
-          const hasStyle = Boolean(node.strokeStyleId);
-          let styleName = null;
-          if (hasStyle) {
-            const st = paintStyles.find(p => p.id === node.strokeStyleId);
-            styleName = st ? st.name : node.strokeStyleId;
-          }
-
-          let boundVar = null;
-          if (node.boundVariables && node.boundVariables.strokes) {
-            boundVar = node.boundVariables.strokes;
-          }
-
-          if (hasStyle) {
-            styledLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "stroke", hex, styleName });
-          } else if (boundVar) {
-            boundVarLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "stroke", hex, boundVar });
-          } else {
-            rawLayers.push({ path: currentPath, id: node.id, type: node.type, prop: "stroke", hex, isIllustration });
-          }
-        }
-      }
-    }
-
+    inspectPaints(node, "fills", currentPath, insideInstance);
+    inspectPaints(node, "strokes", currentPath, insideInstance);
     if ("children" in node) {
-      for (const child of node.children) {
-        traverse(child, currentPath);
-      }
+      for (const child of node.children) traverse(child, currentPath, insideInstance || node.type === "INSTANCE");
     }
   }
 
-  traverse(targetNode, "");
+  traverse(targetNode, "", false);
 
   const uiRawLayers = rawLayers.filter(l => !l.isIllustration);
   const illustrationRawLayers = rawLayers.filter(l => l.isIllustration);
@@ -952,851 +426,2105 @@ async function inspectColors(nodeId) {
     targetNodeId: targetNode.id,
     totalNodesChecked,
     paintStylesCount: paintStyles.length,
-    paintStyles: paintStyles,
+    paintStyles,
     colorVariablesCount: variables.length,
     colorVariables: variables,
-    collections: collections,
+    collections,
     styledLayersCount: styledLayers.length,
     boundVarLayersCount: boundVarLayers.length,
     totalRawCount: rawLayers.length,
     uiRawCount: uiRawLayers.length,
     illustrationRawCount: illustrationRawLayers.length,
-    uiRawLayers: uiRawLayers,
-    illustrationRawLayers: illustrationRawLayers
+    uiRawLayers,
+    illustrationRawLayers
   };
 }
 
 // ----------------------------------------------------------------------------
-// 2. ASSEMBLER MODULE: Build Screen with AutoLayout or Absolute Coordinates
+// Fonts
 // ----------------------------------------------------------------------------
-async function handleAssembleLayout(payload) {
+const loadedFonts = new Set();
+const FONT_WEIGHTS = {
+  "400": "Regular", "500": "Medium", "600": "Semi Bold", "700": "Bold",
+  regular: "Regular", medium: "Medium", semibold: "Semi Bold", "semi bold": "Semi Bold", bold: "Bold"
+};
+const TEXT_ALIGN = { LEFT: "LEFT", CENTER: "CENTER", RIGHT: "RIGHT", JUSTIFIED: "JUSTIFIED" };
+
+function fontKey(font) {
+  return `${font.family}::${font.style}`;
+}
+
+async function loadFont(font) {
+  const key = fontKey(font);
+  if (loadedFonts.has(key)) return true;
   try {
-    // Pre-load standard fonts for fallbacks / texts
-    try {
-      await figma.loadFontAsync({ family: "Inter", style: "Regular" });
-      await figma.loadFontAsync({ family: "Inter", style: "Medium" });
-      await figma.loadFontAsync({ family: "Inter", style: "Bold" });
-      try { await figma.loadFontAsync({ family: "Inter", style: "SemiBold" }); } catch (e) {}
-      try { await figma.loadFontAsync({ family: "Inter", style: "Semi Bold" }); } catch (e) {}
-    } catch (fontErr) {
-      console.warn("Could not pre-load Inter fonts:", fontErr);
+    await figma.loadFontAsync(font);
+    loadedFonts.add(key);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function preloadBaseFonts() {
+  // Figma ships Inter "Semi Bold"; some installs name it "SemiBold"
+  for (const style of ["Regular", "Medium", "Semi Bold", "SemiBold", "Bold"]) {
+    await loadFont({ family: BASE_FONT_FAMILY, style });
+  }
+  if (!loadedFonts.has(`${BASE_FONT_FAMILY}::Regular`)) {
+    warn(`Không tải được font ${BASE_FONT_FAMILY} Regular — text của placeholder có thể lỗi`);
+  }
+}
+
+function resolveFontStyle(style) {
+  const wanted = FONT_WEIGHTS[String(style).toLowerCase()] || String(style);
+  const candidates = wanted === "Semi Bold" ? ["Semi Bold", "SemiBold", "Bold"] : [wanted];
+  for (const candidate of candidates) {
+    if (loadedFonts.has(`${BASE_FONT_FAMILY}::${candidate}`)) return candidate;
+  }
+  return "Regular";
+}
+
+async function loadFontsForTextNode(textNode) {
+  let fonts = [];
+  try {
+    fonts = textNode.fontName === figma.mixed
+      ? textNode.getRangeAllFontNames(0, textNode.characters.length)
+      : [textNode.fontName];
+  } catch (e) {
+    fonts = [];
+  }
+  let ok = true;
+  for (const font of fonts) {
+    if (!(await loadFont(font))) {
+      ok = false;
+      warn(`Thiếu font "${font.family} ${font.style}" cho layer "${textNode.name}" — cài font này để đổi được text`);
     }
+  }
+  return ok;
+}
 
-    if (payload.action === "inspect-colors") {
-      const report = await inspectColors(payload.targetNodeId || "14668:4092");
-      figma.ui.postMessage({
-        type: "assemble-complete",
-        success: true,
-        inspectionReport: report
-      });
-      return;
+async function loadInstanceFonts(instance) {
+  for (const textNode of instance.findAll(n => n.type === "TEXT")) {
+    await loadFontsForTextNode(textNode);
+  }
+}
+
+function makeText(characters, options) {
+  const opts = options || {};
+  const text = figma.createText();
+  text.fontName = { family: BASE_FONT_FAMILY, style: resolveFontStyle(opts.style || "Regular") };
+  text.fontSize = opts.size || 14;
+  text.characters = characters === undefined || characters === null ? "" : String(characters);
+  if (opts.name) text.name = opts.name;
+  if (opts.color) setFillColor(text, opts.color, opts.hint || "text");
+  if (opts.align) text.textAlignHorizontal = opts.align;
+  return text;
+}
+
+// ----------------------------------------------------------------------------
+// Component index (name → components across ALL pages) & UI Kit scanner
+// ----------------------------------------------------------------------------
+let componentIndex = null; // Map<lowercase name, [{ id, name, pageName, isPrivate }]>
+
+function isPrivateComponentName(name) {
+  return /^[_.]/.test(String(name || "").trim());
+}
+
+function cleanPropName(key) {
+  return String(key).split("#")[0].replace(/^[↳►↪︎\s]+/, "").trim();
+}
+
+function isComponentNode(node) {
+  return Boolean(node) && (node.type === "COMPONENT" || node.type === "COMPONENT_SET");
+}
+
+// Standalone components and component sets (not the variants inside a set)
+function isStandaloneComponent(node) {
+  return node.type === "COMPONENT_SET" || (node.type === "COMPONENT" && !(node.parent && node.parent.type === "COMPONENT_SET"));
+}
+
+function toMaster(node) {
+  return node.type === "COMPONENT_SET" ? (node.defaultVariant || node.children[0]) : node;
+}
+
+function pageOf(node) {
+  let current = node;
+  while (current && current.type !== "PAGE") current = current.parent;
+  return current || null;
+}
+
+async function loadPage(page) {
+  if (page && typeof page.loadAsync === "function") await page.loadAsync();
+}
+
+async function getNodeByIdSafe(nodeId) {
+  if (!nodeId || typeof nodeId !== "string") return null;
+  try {
+    return await figma.getNodeByIdAsync(nodeId);
+  } catch (err) {
+    return null;
+  }
+}
+
+function collectComponentNodes(root) {
+  const matches = typeof root.findAllWithCriteria === "function"
+    ? root.findAllWithCriteria({ types: ["COMPONENT", "COMPONENT_SET"] })
+    : root.findAll(n => n.type === "COMPONENT" || n.type === "COMPONENT_SET");
+  const nodes = isComponentNode(root) ? [root].concat(matches) : matches;
+  return nodes.filter(isStandaloneComponent);
+}
+
+function buildComponentIndex(entries) {
+  const index = new Map();
+  for (const entry of entries) {
+    const key = entry.name.trim().toLowerCase();
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(entry);
+  }
+  return index;
+}
+
+async function ensureComponentIndex() {
+  if (componentIndex) return componentIndex;
+  postStatus("Đang lập chỉ mục component của file (chỉ chạy lần đầu)…");
+  const entries = [];
+  for (const page of figma.root.children) {
+    await loadPage(page);
+    for (const node of collectComponentNodes(page)) {
+      entries.push({ id: node.id, name: node.name, pageName: page.name, isPrivate: isPrivateComponentName(node.name) });
     }
+  }
+  componentIndex = buildComponentIndex(entries);
+  return componentIndex;
+}
 
-    if (payload.action === "link-colors") {
-      await handleLinkColors({ nodeId: payload.targetNodeId || "14668:4092" });
-      const report = await inspectColors(payload.targetNodeId || "14668:4092");
-      figma.ui.postMessage({
-        type: "assemble-complete",
-        success: true,
-        inspectionReport: report
-      });
-      return;
-    }
+function describeComponent(node, pageName) {
+  const isSet = node.type === "COMPONENT_SET";
+  const sizeSource = isSet ? (node.defaultVariant || node.children[0]) : node;
+  const entry = {
+    name: node.name,
+    type: node.type,
+    id: node.id,
+    key: node.key,
+    pageName,
+    defaultWidth: sizeSource ? sizeSource.width : node.width,
+    defaultHeight: sizeSource ? sizeSource.height : node.height,
+    hasAutoLayout: sizeSource ? sizeSource.layoutMode !== "NONE" : false
+  };
 
-    const screenData = payload.screen || {};
-    const rootWidth = screenData.width || 1440;
-    const rootHeight = screenData.height || 900;
-    const rootBg = screenData.bg || "#F8FAFC";
-
-    // IN-PLACE UPDATE CHECK: Find existing screen frame on canvas to avoid creating duplicate screens
-    let root = null;
-    let isExistingFrame = false;
-
-    // 1. By explicit targetNodeId
-    if (screenData.targetNodeId || screenData.id) {
-      try {
-        const found = await getNodeByIdSafe(screenData.targetNodeId || screenData.id);
-        if (found && found.type === "FRAME") {
-          root = found;
-          isExistingFrame = true;
-        }
-      } catch (e) {}
-    }
-
-    // 2. By current user selection on canvas
-    if (!root && figma.currentPage.selection.length === 1) {
-      const selected = figma.currentPage.selection[0];
-      if (selected.type === "FRAME" && selected.parent === figma.currentPage) {
-        root = selected;
-        isExistingFrame = true;
+  if (isSet) {
+    const variants = {};
+    for (const child of node.children) {
+      if (child.type !== "COMPONENT" || !child.variantProperties) continue;
+      for (const [propName, propVal] of Object.entries(child.variantProperties)) {
+        if (!variants[propName]) variants[propName] = [];
+        if (!variants[propName].includes(propVal)) variants[propName].push(propVal);
       }
     }
+    entry.variants = variants;
+  }
 
-    // 3. By matching screen name on current page (e.g. "Finance Dashboard")
-    if (!root && screenData.name) {
-      const targetNameLower = screenData.name.toLowerCase().trim();
-      const baseName = targetNameLower.split("-")[0].trim();
-      const matched = figma.currentPage.children.find(n => {
-        if (n.type !== "FRAME") return false;
-        const nNameLower = n.name.toLowerCase().trim();
-        if (nNameLower === targetNameLower) return true;
-        return baseName.length > 5 && nNameLower.includes(baseName);
-      });
-      if (matched) {
-        root = matched;
-        isExistingFrame = true;
-      }
+  let definitions = {};
+  try {
+    definitions = node.componentPropertyDefinitions || {};
+  } catch (e) {
+    warn(`Không đọc được properties của "${node.name}": ${errorMessage(e)}`);
+  }
+  // Strip Figma's "#123:4" suffixes: agents use the readable name, the plugin matches it back
+  const props = [];
+  for (const key of Object.keys(definitions)) {
+    const clean = cleanPropName(key);
+    if (clean && !props.includes(clean)) props.push(clean);
+  }
+  entry.exposedProps = props;
+  return entry;
+}
+
+async function handleScanUiKit(options) {
+  assemblyWarnings = [];
+  const scope = options.scope || "all"; // "all" | "page" | "selection"
+  const scanAll = scope === "all" || scope === "document";
+  const roots = [];
+  let pagesToScan;
+
+  if (scope === "selection" && figma.currentPage.selection.length > 0) {
+    pagesToScan = [figma.currentPage];
+    for (const node of figma.currentPage.selection) roots.push({ node, pageName: figma.currentPage.name });
+  } else {
+    pagesToScan = scanAll ? figma.root.children.slice() : [figma.currentPage];
+    for (const page of pagesToScan) {
+      await loadPage(page);
+      roots.push({ node: page, pageName: page.name });
     }
+  }
 
-    // 4. Create new frame ONLY if no existing screen was found!
-    if (!root) {
-      root = figma.createFrame();
-      root.name = screenData.name || "Assembled Screen";
-      root.resize(rootWidth, rootHeight);
-      root.layoutMode = "NONE"; // <--- ABSOLUTE COORDINATES: ZERO COLLAPSE!
-      applySmartFill(root, rootBg, "bg");
+  const registry = {
+    metadata: {
+      scannedAt: new Date().toISOString(),
+      fileName: figma.root.name,
+      scope,
+      totalPagesScanned: pagesToScan.length,
+      pageNames: pagesToScan.map(p => p.name)
+    },
+    components: {}
+  };
 
-      if (screenData.x !== undefined && screenData.y !== undefined) {
-        root.x = screenData.x;
-        root.y = screenData.y;
+  const indexEntries = [];
+  let totalFound = 0;
+  let skippedPrivate = 0;
+  let duplicateNames = 0;
+
+  for (const { node, pageName } of roots) {
+    if (!("findAll" in node) && !isComponentNode(node)) continue;
+    for (const comp of collectComponentNodes(node)) {
+      const isPrivate = isPrivateComponentName(comp.name);
+      indexEntries.push({ id: comp.id, name: comp.name, pageName, isPrivate });
+      if (isPrivate) {
+        skippedPrivate++;
+        continue;
+      }
+      totalFound++;
+      const existing = registry.components[comp.name];
+      if (existing) {
+        // Keep the first one addressable by name; the others stay reachable through nodeId
+        duplicateNames++;
+        existing.duplicates = existing.duplicates || [];
+        existing.duplicates.push({ id: comp.id, key: comp.key, pageName });
       } else {
-        const center = figma.viewport.center;
-        root.x = Math.round(center.x - rootWidth / 2);
-        root.y = Math.round(center.y - rootHeight / 2);
-      }
-      figma.currentPage.appendChild(root);
-    } else {
-      // Reuse existing frame in-place!
-      console.log(`[Assembler] 🔄 Reusing and updating existing screen frame "${root.name}" (id: ${root.id}) in-place`);
-      if (screenData.name) root.name = screenData.name;
-      root.resize(rootWidth, rootHeight);
-      root.layoutMode = "NONE";
-      applySmartFill(root, rootBg, "bg");
-
-      // If full layout refresh (default), clean up previous children inside the frame
-      if (payload.mode !== "patch") {
-        while (root.children.length > 0) {
-          root.children[0].remove();
-        }
+        registry.components[comp.name] = describeComponent(comp, pageName);
       }
     }
+  }
 
-    let successCount = 0;
-    let fallbackCount = 0;
-    let totalInstances = 0;
+  registry.metadata.totalFound = totalFound;
+  registry.metadata.duplicateNames = duplicateNames;
+  registry.metadata.skippedPrivate = skippedPrivate;
+  if (duplicateNames > 0) warn(`${duplicateNames} component trùng tên — registry giữ bản đầu tiên, bản còn lại nằm trong "duplicates" (dùng nodeId)`);
 
-    // Check if payload uses the 2-Pass Bottom-Up Hierarchical AutoLayout Engine
-    if (payload.layout || payload.tree) {
-      console.log("[Assembler] 🚀 Using 2-Pass Bottom-Up AutoLayout Engine!");
-      const res = await assembleHierarchicalAutoLayout(payload, root);
-      successCount = res.successCount;
-      fallbackCount = res.fallbackCount;
-      totalInstances = res.totalInstances;
-    } else {
-      // Legacy / Flat Absolute Coordinates mode
-      console.log("[Assembler] 📐 Using Flat Absolute Coordinates Engine");
-      const instances = payload.instances || [];
-      totalInstances = instances.length;
-      for (let i = 0; i < instances.length; i++) {
-        const item = instances[i];
-        figma.ui.postMessage({
-          type: "assemble-progress",
-          current: i + 1,
-          total: instances.length,
-          componentName: item.componentName || "Component"
-        });
-        const res = await resolveComponentInstance(item);
-        if (res && res.node) {
-          root.appendChild(res.node);
-          if (res.isMaster) successCount++; else fallbackCount++;
-        }
-        await new Promise(r => setTimeout(r, 0));
+  if (scanAll) componentIndex = buildComponentIndex(indexEntries);
+
+  figma.ui.postMessage({
+    type: "ui-kit-scanned",
+    count: Object.keys(registry.components).length,
+    pagesCount: pagesToScan.length,
+    registry,
+    warnings: assemblyWarnings.slice()
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Master component resolution: nodeId → componentKey → name (current page, then index)
+// ----------------------------------------------------------------------------
+async function importByKey(key) {
+  try {
+    const component = await figma.importComponentByKeyAsync(key);
+    if (component) return component;
+  } catch (e) { /* not a published component — try as component set */ }
+  try {
+    const set = await figma.importComponentSetByKeyAsync(key);
+    if (set) return toMaster(set);
+  } catch (e) { /* key only resolves for published library components */ }
+  return null;
+}
+
+// Tries nodeId → componentKey → name. `misses` collects why each step failed; the caller reports them
+// only when nothing was found (a registry nodeId from another file is normal for library components).
+async function findMasterComponent(item, misses) {
+  const miss = message => {
+    if (misses) misses.push(message);
+  };
+
+  if (item.nodeId) {
+    const found = await getNodeByIdSafe(item.nodeId);
+    if (isComponentNode(found)) return toMaster(found);
+    miss(`nodeId ${item.nodeId} không có trong file này`);
+  }
+
+  if (item.componentKey) {
+    const imported = await importByKey(item.componentKey);
+    if (imported) return imported;
+    miss("key không import được (thư viện đã publish và bật trong file này chưa?)");
+  }
+
+  if (item.componentName) {
+    const lowerName = String(item.componentName).trim().toLowerCase();
+    const local = figma.currentPage.findOne(n => isComponentNode(n) && isStandaloneComponent(n) && n.name.trim().toLowerCase() === lowerName);
+    if (local) return toMaster(local);
+
+    const index = await ensureComponentIndex();
+    const entries = (index.get(lowerName) || []).slice().sort((a, b) => Number(a.isPrivate) - Number(b.isPrivate));
+    if (entries.length > 1) {
+      warn(`Có ${entries.length} component tên "${item.componentName}" → dùng bản ở trang "${entries[0].pageName}". Thêm "nodeId" để chọn chính xác.`);
+    }
+    for (const entry of entries) {
+      const node = await getNodeByIdSafe(entry.id);
+      if (isComponentNode(node)) return toMaster(node);
+    }
+    miss("không có component tên này trong file");
+  }
+  return null;
+}
+
+async function findIconComponent(iconName) {
+  if (!iconName) return null;
+  const clean = String(iconName).toLowerCase().replace(/^[↳►↪︎\s]+/, "").trim();
+
+  if (/^\d+:\d+$/.test(clean)) {
+    const byId = await getNodeByIdSafe(clean);
+    if (isComponentNode(byId)) return byId;
+  }
+
+  const index = await ensureComponentIndex();
+  // Prefer icons that live on a page named like "Icons"
+  const entries = (index.get(clean) || []).slice().sort((a, b) => Number(/icon/i.test(b.pageName)) - Number(/icon/i.test(a.pageName)));
+  for (const entry of entries) {
+    const node = await getNodeByIdSafe(entry.id);
+    if (isComponentNode(node)) return node;
+  }
+  return null;
+}
+
+function componentDefinitions(master) {
+  try {
+    const owner = master.parent && master.parent.type === "COMPONENT_SET" ? master.parent : master;
+    return owner.componentPropertyDefinitions || {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function targetSize(item) {
+  const sizing = item.sizing || {};
+  return {
+    width: isPositiveNumber(item.width) ? item.width : (isPositiveNumber(sizing.width) ? sizing.width : undefined),
+    height: isPositiveNumber(item.height) ? item.height : (isPositiveNumber(sizing.height) ? sizing.height : undefined)
+  };
+}
+
+function placeAt(node, item) {
+  if (typeof item.x === "number") node.x = item.x;
+  if (typeof item.y === "number") node.y = item.y;
+}
+
+// ----------------------------------------------------------------------------
+// Instance properties (fuzzy key match, type coercion, per-prop fallback)
+// ----------------------------------------------------------------------------
+// Keys the engine interprets itself instead of mapping 1:1 to a component property
+const ENGINE_PROP_KEYS = ["label", "variant", "bg", "icon", "iconLeading", "iconLeft", "iconTrailing"];
+const LABEL_SOURCE_KEYS = ["label", "Label", "title", "Title", "text", "Text"];
+const ICON_VECTOR_TYPES = ["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE"];
+
+function findPropKey(availableKeys, userKey) {
+  if (availableKeys.includes(userKey)) return userKey;
+  const wanted = cleanPropName(userKey).toLowerCase();
+  return availableKeys.find(k => cleanPropName(k).toLowerCase() === wanted) || null;
+}
+
+async function coercePropValue(propType, definition, value, userKey, label) {
+  if (propType === "BOOLEAN") {
+    if (value === true || value === "true") return true;
+    if (value === false || value === "false") return false;
+    warn(`${label}: "${userKey}" là BOOLEAN, giá trị ${JSON.stringify(value)} không hợp lệ`);
+    return undefined;
+  }
+  if (propType === "VARIANT") {
+    const text = String(value);
+    const options = (definition && definition.variantOptions) || [];
+    if (options.length === 0) return text;
+    const match = options.find(o => o === text) || options.find(o => o.toLowerCase() === text.toLowerCase());
+    if (match) return match;
+    warn(`${label}: variant "${userKey}" không có giá trị "${text}" (có: ${options.join(", ")})`);
+    return undefined;
+  }
+  if (propType === "INSTANCE_SWAP") {
+    const text = String(value);
+    if (/^\d+:\d+$/.test(text)) return text;
+    const component = await findIconComponent(text);
+    if (component) return toMaster(component).id;
+    warn(`${label}: không tìm thấy component "${text}" để swap vào "${userKey}"`);
+    return undefined;
+  }
+  return String(value);
+}
+
+async function applyInstanceProperties(instance, item, definitions, label) {
+  const properties = item.properties && typeof item.properties === "object" ? item.properties : {};
+  const available = instance.componentProperties || {};
+  const availableKeys = Object.keys(available);
+  const propsToSet = {};
+
+  // 1. Smart icon & label detection
+  let iconToSwap = pickString(properties.icon, properties.iconLeading, properties.iconLeft, item.icon);
+  const labelSourceKey = LABEL_SOURCE_KEYS.find(k => typeof properties[k] === "string" && properties[k].trim());
+  const rawLabel = labelSourceKey ? properties[labelSourceKey] : undefined;
+  let labelValue = rawLabel;
+
+  // "+ Thêm Thẻ Mới" → leading "add" icon + label without the "+"
+  if (rawLabel && /^\+\s*/.test(rawLabel.trim())) {
+    if (!iconToSwap) iconToSwap = "add";
+    labelValue = rawLabel.trim().replace(/^\+\s*/, "");
+  }
+
+  // Icon Leading / Trailing toggles
+  for (const key of availableKeys) {
+    if (available[key].type !== "BOOLEAN") continue;
+    const clean = cleanPropName(key).toLowerCase();
+    if (clean === "icon leading" || clean === "leading icon") {
+      propsToSet[key] = Boolean(iconToSwap) || properties["Icon Leading"] === true || properties.iconLeading === true;
+    }
+    if (clean === "icon trailing" || clean === "trailing icon") {
+      propsToSet[key] = properties["Icon Trailing"] === true || properties.iconTrailing === true;
+    }
+  }
+
+  // Text label → "Text"/"Label" props, else the only TEXT prop named like a label ("Button label", "Title text"...)
+  const textPropKeys = availableKeys.filter(key => available[key].type === "TEXT");
+  let labelWritten = false;
+  if (labelValue) {
+    for (const key of availableKeys) {
+      const clean = cleanPropName(key).toLowerCase();
+      if (clean !== "text" && clean !== "label") continue;
+      if (available[key].type === "BOOLEAN") propsToSet[key] = true;
+      else if (available[key].type === "TEXT") {
+        propsToSet[key] = labelValue;
+        labelWritten = true;
       }
     }
+    // The source key itself is a real prop (e.g. "Title") → the standard loop writes it
+    if (!labelWritten && findPropKey(availableKeys, labelSourceKey)) labelWritten = true;
+    if (!labelWritten) {
+      const labelLike = textPropKeys.filter(key => /(^|[^a-z])(label|text|title|content)([^a-z]|$)/i.test(cleanPropName(key)));
+      if (labelLike.length === 1) {
+        propsToSet[labelLike[0]] = labelValue;
+        labelWritten = true;
+      }
+    }
+  }
 
-    // Auto-link all colors in the assembled screen to Library Paint Styles!
+  // 2. Standard property loop
+  const ignored = [];
+  for (const userKey of Object.keys(properties)) {
+    if (ENGINE_PROP_KEYS.includes(userKey)) continue;
+    const matchedKey = findPropKey(availableKeys, userKey);
+    if (!matchedKey) {
+      if (!LABEL_SOURCE_KEYS.includes(userKey)) ignored.push(userKey);
+      continue;
+    }
+    if (LABEL_SOURCE_KEYS.includes(userKey) && matchedKey in propsToSet) continue;
+    const definition = definitions[matchedKey] || definitions[cleanPropName(matchedKey)];
+    const value = await coercePropValue(available[matchedKey].type, definition, properties[userKey], userKey, label);
+    if (value !== undefined) propsToSet[matchedKey] = value;
+  }
+  if (ignored.length > 0) {
+    const names = availableKeys.map(cleanPropName).join(", ") || "(không có)";
+    warn(`${label}: bỏ qua property không tồn tại: ${ignored.join(", ")}. Có sẵn: ${names}`);
+  }
+
+  // Props set by an earlier render but gone from the spec return to the component default;
+  // props the engine never set (e.g. designer overrides) are left untouched
+  const specProps = Object.assign({}, propsToSet);
+  const previous = readJsonData(instance, PD_PROPS);
+  for (const key of Object.keys(previous)) {
+    if (key in propsToSet || !(key in available)) continue;
+    const definition = definitions[key] || definitions[cleanPropName(key)];
+    if (definition && definition.defaultValue !== undefined) propsToSet[key] = definition.defaultValue;
+  }
+
+  // 3. Apply — one bad value must not drop all the others
+  if (Object.keys(propsToSet).length > 0) {
+    await loadInstanceFonts(instance);
     try {
-      await handleLinkColors({ nodeId: root.id });
+      instance.setProperties(propsToSet);
+    } catch (batchErr) {
+      for (const key of Object.keys(propsToSet)) {
+        try {
+          instance.setProperties({ [key]: propsToSet[key] });
+        } catch (e) {
+          warn(`${label}: không đặt được "${cleanPropName(key)}" = ${JSON.stringify(propsToSet[key])} — ${errorMessage(e)}`);
+        }
+      }
+    }
+  }
+  instance.setPluginData(PD_PROPS, JSON.stringify(specProps));
+
+  // 4. No label property: a single text layer takes the label directly; otherwise say where it could go
+  if (labelValue && !labelWritten) {
+    const textNodes = instance.findAll(n => n.type === "TEXT");
+    if (textNodes.length === 1) {
+      if (textNodes[0].characters !== labelValue && (await loadFontsForTextNode(textNodes[0]))) {
+        try {
+          textNodes[0].characters = labelValue;
+        } catch (e) {
+          warn(`${label}: không ghi được label — ${errorMessage(e)}`);
+        }
+      }
+    } else {
+      const names = textPropKeys.map(cleanPropName).join(", ");
+      warn(`${label}: không biết ghi "${labelValue}" vào đâu (không có property Text/Label)${names ? ` — dùng tên property: ${names}` : ""}`);
+    }
+  }
+
+  // 5. Leading icon swap
+  if (iconToSwap) await swapLeadingIcon(instance, iconToSwap, label);
+}
+
+async function swapLeadingIcon(instance, iconName, label) {
+  const iconComp = await findIconComponent(iconName);
+  if (!iconComp) {
+    warn(`${label}: không tìm thấy icon "${iconName}"`);
+    return;
+  }
+  const target = iconComp.type === "COMPONENT_SET"
+    ? (iconComp.findChild(c => c.name.includes("Outlined") || c.name.includes("Filled")) || iconComp.defaultVariant || iconComp.children[0])
+    : iconComp;
+
+  const shell = instance.findOne(n => n.name === "Icon Leading");
+  let slot = null;
+  if (shell) {
+    const nested = shell.findAll(n => n.type === "INSTANCE");
+    slot = nested.length > 0 ? nested[0] : shell.findOne(n => n.name === "circle" || n.name === "Icon");
+    // "Icon Leading" may itself be the icon instance
+    if (!slot && shell.type === "INSTANCE") slot = shell;
+  }
+  if (!slot) {
+    slot = instance.findOne(n => n.name === "circle" || (n.type === "INSTANCE" && n.name !== "Icon Leading" && n.name !== "Icon Trailing"));
+  }
+  if (!slot || typeof slot.swapComponent !== "function") {
+    warn(`${label}: không tìm thấy chỗ đặt icon (layer "Icon Leading")`);
+    return;
+  }
+
+  const width = slot.width;
+  const height = slot.height;
+  try {
+    slot.swapComponent(toMaster(target));
+  } catch (e) {
+    warn(`${label}: swap icon "${iconName}" thất bại — ${errorMessage(e)}`);
+    return;
+  }
+  try {
+    slot.resize(width, height);
+  } catch (e) {
+    warn(`${label}: không giữ được kích thước icon — ${errorMessage(e)}`);
+  }
+
+  // Match icon vectors to the button text color (keeps the text's bound variable, if any)
+  const textNode = instance.findOne(n => n.type === "TEXT");
+  if (textNode && Array.isArray(textNode.fills) && textNode.fills.length > 0) {
+    for (const vector of slot.findAll(n => ICON_VECTOR_TYPES.includes(n.type) && Array.isArray(n.fills) && n.fills.length > 0)) {
+      vector.fills = textNode.fills;
+    }
+  }
+}
+
+async function applyTextOverrides(instance, item, label) {
+  const overrides = item.textOverrides || item.labels || item.segments;
+  if (!Array.isArray(overrides) || overrides.length === 0) return;
+  const textNodes = instance.findAll(n => n.type === "TEXT");
+  if (overrides.length > textNodes.length) {
+    warn(`${label}: có ${overrides.length} textOverrides nhưng component chỉ có ${textNodes.length} text layer`);
+  }
+  for (let i = 0; i < Math.min(overrides.length, textNodes.length); i++) {
+    if (!(await loadFontsForTextNode(textNodes[i]))) continue;
+    try {
+      textNodes[i].characters = String(overrides[i]);
     } catch (e) {
-      console.warn("[Assembler] Auto link colors warning:", e);
+      warn(`${label}: không ghi được text #${i + 1} — ${errorMessage(e)}`);
+    }
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Fallback placeholders (when no master component exists or isFallback: true)
+// ----------------------------------------------------------------------------
+function normalizePadding(padding) {
+  if (typeof padding === "number" && isFinite(padding)) return [padding, padding, padding, padding];
+  if (Array.isArray(padding) && padding.length > 0) {
+    const values = padding.map(v => (typeof v === "number" && isFinite(v) ? v : 0));
+    const top = values[0];
+    const right = values.length > 1 ? values[1] : top;
+    const bottom = values.length > 2 ? values[2] : top;
+    const left = values.length > 3 ? values[3] : right;
+    return [top, right, bottom, left];
+  }
+  return [0, 0, 0, 0];
+}
+
+function makeAutoFrame(name, direction, options) {
+  const opts = options || {};
+  const frame = figma.createFrame();
+  frame.name = name;
+  frame.layoutMode = direction;
+  frame.fills = [];
+  if (opts.gap !== undefined) frame.itemSpacing = opts.gap;
+  if (opts.padding) {
+    const padding = normalizePadding(opts.padding);
+    frame.paddingTop = padding[0];
+    frame.paddingRight = padding[1];
+    frame.paddingBottom = padding[2];
+    frame.paddingLeft = padding[3];
+  }
+  if (opts.align) frame.counterAxisAlignItems = opts.align;
+  if (opts.justify) frame.primaryAxisAlignItems = opts.justify;
+  if (opts.radius) frame.cornerRadius = opts.radius;
+  if (opts.fill) setFillColor(frame, opts.fill, opts.fillHint);
+  if (opts.stroke) {
+    setStrokeColor(frame, opts.stroke, opts.strokeHint || "border");
+    frame.strokeWeight = 1;
+  }
+  return frame;
+}
+
+function makeSpacer(name) {
+  const spacer = figma.createFrame();
+  spacer.name = name;
+  spacer.fills = [];
+  spacer.resize(1, 1);
+  return spacer;
+}
+
+function initials(name) {
+  const words = String(name).trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  const last = words.length > 1 ? words[words.length - 1].charAt(0) : "";
+  return (words[0].charAt(0) + last).toUpperCase();
+}
+
+function normalizeMenuItems(items) {
+  return (Array.isArray(items) ? items : []).map(item =>
+    typeof item === "string" ? { label: item } : { label: String(item && item.label !== undefined ? item.label : ""), icon: item && item.icon, active: Boolean(item && item.active) }
+  );
+}
+
+function sidebarSections(props) {
+  if (Array.isArray(props.sections)) {
+    return props.sections.map(section => ({ title: section && section.title, items: normalizeMenuItems(section && section.items) }));
+  }
+  if (Array.isArray(props.items)) return [{ title: props.sectionTitle, items: normalizeMenuItems(props.items) }];
+  const defaults = normalizeMenuItems(["Tổng quan", "Báo cáo", "Cài đặt"]);
+  defaults[0].active = true;
+  return [{ items: defaults }];
+}
+
+function renderLegend(item, size) {
+  const width = size.width || 350;
+  const legend = makeAutoFrame("Chart Legend", "VERTICAL", { gap: 8, align: "CENTER", justify: "CENTER" });
+  legend.resize(width, size.height || 68);
+
+  const entries = item.properties.items;
+  for (let i = 0; i < entries.length; i += 2) {
+    const row = makeAutoFrame(`Legend Row ${Math.floor(i / 2) + 1}`, "HORIZONTAL", { gap: 8, align: "CENTER" });
+    row.resize(width, 28);
+
+    for (const entry of entries.slice(i, i + 2)) {
+      const tag = makeAutoFrame((entry && entry.label) || "Tag", "HORIZONTAL", {
+        justify: "SPACE_BETWEEN", align: "CENTER", padding: [6, 10, 6, 10], radius: 8,
+        fill: "#F8FAFC", fillHint: "background/subtle", stroke: "#E2E8F0", strokeHint: "border/subtle"
+      });
+      tag.resize(165, 28);
+
+      const left = makeAutoFrame("Left", "HORIZONTAL", { gap: 6, align: "CENTER" });
+      const dot = figma.createEllipse();
+      dot.resize(8, 8);
+      setFillColor(dot, (entry && entry.color) || "#004CFF");
+      left.appendChild(dot);
+      left.appendChild(makeText(entry && entry.label, { style: "Medium", size: 11, color: "#334155", hint: "label/secondary" }));
+      trySizing(left, "HUG", "HUG");
+      tag.appendChild(left);
+
+      tag.appendChild(makeText((entry && entry.value) || "", { style: "Bold", size: 11, color: "#0F172A", hint: "label/primary" }));
+      trySizing(tag, null, "HUG");
+      row.appendChild(tag);
+      trySizing(tag, "FILL", null);
     }
 
-    figma.currentPage.appendChild(root);
-    figma.currentPage.selection = [root];
-    figma.viewport.scrollAndZoomIntoView([root]);
+    legend.appendChild(row);
+    trySizing(row, "FILL", "HUG");
+  }
+
+  trySizing(legend, null, "HUG");
+  return legend;
+}
+
+function renderTransactionRow(item, size) {
+  const props = item.properties || {};
+  const row = makeAutoFrame(props.merchant || "Transaction Row", "HORIZONTAL", {
+    align: "CENTER", justify: "CENTER", padding: [6, 14, 6, 10], radius: 8, fill: "#FFFFFF"
+  });
+  row.resize(size.width || 680, size.height || 50);
+  trySizing(row, "FIXED", "FIXED");
+
+  const left = makeAutoFrame("Left Info", "HORIZONTAL", { gap: 12, align: "CENTER" });
+  const iconCircle = makeAutoFrame("Icon", "HORIZONTAL", { align: "CENTER", justify: "CENTER", radius: 18, fill: props.iconBg || "#F2F5FA" });
+  iconCircle.resize(36, 36);
+  iconCircle.appendChild(makeText(props.icon || "💳", { style: "Medium", size: 15 }));
+  left.appendChild(iconCircle);
+
+  const details = makeAutoFrame("Details", "VERTICAL", { gap: 2 });
+  details.appendChild(makeText(props.merchant || "Merchant", { style: "Bold", size: 13, color: "#141A26" }));
+  details.appendChild(makeText(props.category || props.date || "", { size: 11, color: "#66738C" }));
+  trySizing(details, "HUG", "HUG");
+  left.appendChild(details);
+  trySizing(left, "HUG", "HUG");
+  row.appendChild(left);
+
+  const spacer = makeSpacer("Spacer");
+  row.appendChild(spacer);
+  trySizing(spacer, "FILL", null);
+
+  const amount = String(props.amount || "$0.00");
+  const isIncome = props.isIncome === true || amount.includes("+");
+  const right = makeAutoFrame("Right Amount", "VERTICAL", { gap: 2, align: "MAX" });
+  right.appendChild(makeText(amount, { style: "Bold", size: 13, color: isIncome ? "#17A34A" : "#141A26", hint: isIncome ? "success" : "text", align: "RIGHT" }));
+  if (props.status) right.appendChild(makeText(props.status, { size: 11, color: "#8C99B3", align: "RIGHT" }));
+  trySizing(right, "HUG", "HUG");
+  row.appendChild(right);
+  return row;
+}
+
+function renderSidebar(item, size) {
+  const props = item.properties || {};
+  const width = size.width || 240;
+  const brandColor = props.brandColor || "#004CFF";
+  const sidebar = makeAutoFrame("Sidebar", "VERTICAL", { gap: 16, padding: [20, 16, 20, 16], fill: "#FFFFFF", stroke: "#E6EBF2" });
+  sidebar.resize(width, size.height || 960);
+  trySizing(sidebar, "FIXED", "FIXED");
+  const append = child => {
+    sidebar.appendChild(child);
+    trySizing(child, "FILL", null);
+  };
+
+  // Brand header
+  const brandName = String(props.BrandName || props.brandName || "Brand");
+  const header = makeAutoFrame("Brand Header", "HORIZONTAL", { gap: 10, align: "CENTER" });
+  const logo = makeAutoFrame("Brand Logo", "HORIZONTAL", { align: "CENTER", justify: "CENTER", radius: 8, fill: brandColor });
+  logo.resize(32, 32);
+  logo.appendChild(makeText(brandName.trim().charAt(0).toUpperCase() || "B", { style: "Bold", size: 16, color: "#FFFFFF" }));
+  header.appendChild(logo);
+  const brandInfo = makeAutoFrame("Brand Info", "VERTICAL", { gap: 1 });
+  brandInfo.appendChild(makeText(brandName, { style: "Bold", size: 15, color: "#141A26" }));
+  const tagline = props.Tagline || props.tagline;
+  if (tagline) brandInfo.appendChild(makeText(tagline, { style: "Medium", size: 11, color: "#808CA6" }));
+  trySizing(brandInfo, "HUG", "HUG");
+  header.appendChild(brandInfo);
+  trySizing(header, null, "HUG");
+  append(header);
+
+  const separator = makeSpacer("Separator");
+  separator.resize(width - 32, 1);
+  setFillColor(separator, "#EBF0F5", "border/subtle");
+  append(separator);
+
+  // Navigation sections (properties.sections: [{ title, items: [string | { label, icon, active }] }])
+  for (const section of sidebarSections(props)) {
+    if (section.title) {
+      sidebar.appendChild(makeText(section.title, { style: "Bold", size: 10, color: "#99A6BF" }));
+    }
+    for (const entry of section.items) {
+      const menuItem = makeAutoFrame(entry.label || "Menu item", "HORIZONTAL", {
+        gap: 10, align: "CENTER", padding: [8, 12, 8, 12], radius: 8, fill: entry.active ? "#EDF5FF" : undefined
+      });
+      menuItem.resize(width - 32, 34);
+      if (entry.icon) menuItem.appendChild(makeText(entry.icon, { size: 14 }));
+      menuItem.appendChild(makeText(entry.label, { style: entry.active ? "Bold" : "Medium", size: 13, color: entry.active ? brandColor : "#404D66" }));
+      append(menuItem);
+    }
+  }
+
+  const spacer = makeSpacer("Flex Spacer");
+  sidebar.appendChild(spacer);
+  trySizing(spacer, "FILL", "FILL");
+
+  // Profile footer (only when a user is given)
+  const userName = props.UserName || props.userName;
+  if (userName) {
+    const profile = makeAutoFrame("User Profile", "HORIZONTAL", { gap: 10, align: "CENTER", padding: [8, 10, 8, 10], radius: 10, fill: "#F7FAFC" });
+    const avatar = makeAutoFrame("Avatar", "HORIZONTAL", { align: "CENTER", justify: "CENTER", radius: 17, fill: brandColor });
+    avatar.resize(34, 34);
+    avatar.appendChild(makeText(initials(userName), { style: "Bold", size: 12, color: "#FFFFFF" }));
+    profile.appendChild(avatar);
+    const userDetails = makeAutoFrame("User Details", "VERTICAL", { gap: 1 });
+    userDetails.appendChild(makeText(userName, { style: "Bold", size: 12, color: "#141A26" }));
+    const role = props.UserRole || props.userRole;
+    if (role) userDetails.appendChild(makeText(role, { size: 10, color: "#66738C" }));
+    trySizing(userDetails, "HUG", "HUG");
+    profile.appendChild(userDetails);
+    trySizing(profile, null, "HUG");
+    append(profile);
+  }
+  return sidebar;
+}
+
+function renderButton(item, size) {
+  const props = item.properties || {};
+  const label = String(pickString(props.label, props.Label, props.Text, props["↳ Text"]) || item.componentName || "Button");
+  const variant = String(props.variant || "").toLowerCase();
+  const isPrimary = variant !== "secondary" && variant !== "outline";
+  const button = makeAutoFrame(label, "HORIZONTAL", {
+    align: "CENTER",
+    justify: "CENTER",
+    radius: typeof props.cornerRadius === "number" ? props.cornerRadius : 10,
+    fill: isPrimary ? (props.bg || "#0F1729") : "#F0F2F7",
+    fillHint: isPrimary ? "button/primary" : "button/secondary",
+    stroke: isPrimary ? undefined : "#E0E6F0"
+  });
+  button.resize(size.width || 140, size.height || 40);
+  trySizing(button, "FIXED", "FIXED");
+  button.appendChild(makeText(label, { style: "Medium", size: 13, color: isPrimary ? "#FFFFFF" : "#1A2133" }));
+  return button;
+}
+
+function renderCard(item, size, tokens) {
+  const props = item.properties || {};
+  const isStat = tokens.includes("stat") || tokens.includes("metric") || tokens.includes("kpi") || props.Value !== undefined || props.value !== undefined;
+  const card = makeAutoFrame(item.componentName || "Component", "VERTICAL", {
+    gap: 8, padding: [16, 18, 16, 18], radius: 14, fill: "#FFFFFF", fillHint: "background", stroke: "#E6EBF2"
+  });
+  card.resize(size.width || 280, size.height || 10);
+  trySizing(card, "FIXED", size.height ? "FIXED" : "HUG");
+  const add = text => {
+    card.appendChild(text);
+    trySizing(text, "FILL", null);
+  };
+
+  if (isStat) {
+    add(makeText(pickString(props.Title, props.title, props.Label, props.label) || item.componentName || "Metric", { style: "Medium", size: 12, color: "#66738C", hint: "text/muted" }));
+    const value = props.Value !== undefined ? props.Value : (props.value !== undefined ? props.value : "--");
+    add(makeText(value, { style: "Bold", size: 24, color: "#141A26", hint: "text/primary" }));
+    const subtitle = pickString(props.Subtitle, props.subtitle, props.trendText, props.trend);
+    if (subtitle) {
+      const color = subtitle.includes("+") ? "#0DA659" : subtitle.includes("-") ? "#D93333" : "#738099";
+      const hint = subtitle.includes("+") ? "success" : subtitle.includes("-") ? "error" : "text/muted";
+      add(makeText(subtitle, { style: "Medium", size: 11, color, hint }));
+    }
+  } else {
+    add(makeText(pickString(props.Title, props.Label, props.Text) || item.componentName || "Card", { style: "Bold", size: 14, color: "#141A26", hint: "text" }));
+    if (props.Subtitle) add(makeText(props.Subtitle, { size: 11, color: "#66738C", hint: "text/muted" }));
+  }
+  return card;
+}
+
+function createFallbackComponent(item) {
+  const tokens = nameTokens(item.componentName || "");
+  const size = targetSize(item);
+  const props = item.properties || {};
+
+  if (tokens.includes("legend") && Array.isArray(props.items)) return renderLegend(item, size);
+  if (tokens.includes("transaction")) return renderTransactionRow(item, size);
+  if (tokens.join("").includes("sidebar")) return renderSidebar(item, size);
+  if (tokens.includes("button") || tokens.includes("btn") || tokens.includes("cta")) return renderButton(item, size);
+  return renderCard(item, size, tokens);
+}
+
+// ----------------------------------------------------------------------------
+// NODE IDENTITY — mirror of packages/core/keys.js (keep the rules identical)
+// Derived keys: "<c|f|t>.<slug of name>.<n>", e.g. c.primary-button.0
+// Every node the engine creates carries its key in pluginData, so re-rendering
+// the same layout updates those nodes in place instead of rebuilding the screen.
+// ----------------------------------------------------------------------------
+const PD_KEY = "a2f:key";              // key of a node among its siblings
+const PD_KIND = "a2f:kind";            // screen | container | text | instance | placeholder
+const PD_COMPONENT = "a2f:component";  // component (set) id an instance was created from
+const PD_PROPS = "a2f:props";          // component props the engine set last time
+const PD_RESIZED = "a2f:resized";      // the engine resized this instance away from its natural size
+const PD_SPEC = "a2f:spec";            // placeholder spec, so it can be read back and reused
+const PD_SCREEN = "a2f:screen";        // screen key of a managed screen frame
+const SCREEN_INDEX = "a2f:screens";    // on figma.root: { [screenKey]: nodeId }
+
+function specKind(spec) {
+  const type = typeof spec.type === "string" ? spec.type.toUpperCase() : "";
+  if (type === "TEXT") return "text";
+  if (spec.componentName !== undefined || type === "INSTANCE") return "instance";
+  return "container";
+}
+
+function derivedKeyBase(spec, kind) {
+  const slug = kind === "text" ? "" : slugKey(kind === "instance" ? (spec.componentName || spec.nodeId) : spec.name);
+  const prefix = kind === "text" ? "t" : kind === "instance" ? "c" : "f";
+  return slug ? `${prefix}.${slug}` : prefix;
+}
+
+function assignKeys(children) {
+  const counts = new Map();
+  const used = new Set();
+  const keys = [];
+  const duplicates = [];
+  children.forEach((spec, index) => {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+      keys.push(null);
+      return;
+    }
+    let key;
+    if (typeof spec.key === "string" && spec.key.trim()) {
+      key = spec.key.trim();
+    } else {
+      const base = derivedKeyBase(spec, specKind(spec));
+      const n = counts.get(base) || 0;
+      counts.set(base, n + 1);
+      key = `${base}.${n}`;
+    }
+    if (used.has(key)) {
+      duplicates.push(key);
+      key = `${key}.dup${index}`;
+    }
+    used.add(key);
+    keys.push(key);
+  });
+  return { keys, duplicates };
+}
+
+function slugKey(name) {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+function readData(node, key) {
+  try {
+    return node.getPluginData(key);
+  } catch (e) {
+    return "";
+  }
+}
+
+function readJsonData(node, key) {
+  try {
+    const raw = readData(node, key);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function markNode(node, key, kind) {
+  node.setPluginData(PD_KEY, key);
+  node.setPluginData(PD_KIND, kind);
+}
+
+function componentFamily(master) {
+  return master.parent && master.parent.type === "COMPONENT_SET" ? master.parent : master;
+}
+
+function trySet(node, prop, value) {
+  try {
+    node[prop] = value;
+  } catch (e) {
+    warn(`Không đặt được ${prop} = ${value} cho "${node.name}": ${errorMessage(e)}`);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Managed screens (screen.key ↔ frame), indexed on the document
+// ----------------------------------------------------------------------------
+function readScreenIndex() {
+  try {
+    return JSON.parse(figma.root.getPluginData(SCREEN_INDEX) || "{}");
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeScreenIndex(index) {
+  figma.root.setPluginData(SCREEN_INDEX, JSON.stringify(index));
+}
+
+function screenKeyOf(frame) {
+  return readData(frame, PD_SCREEN);
+}
+
+async function findScreenByKey(key) {
+  const index = readScreenIndex();
+  if (index[key]) {
+    const node = await getNodeByIdSafe(index[key]);
+    if (node && !node.removed && node.type === "FRAME" && screenKeyOf(node) === key) return node;
+  }
+  return topLevelFrames(figma.currentPage).find(frame => screenKeyOf(frame) === key) || null;
+}
+
+async function uniqueScreenKey(base, frame) {
+  const stem = base || "screen";
+  let key = stem;
+  for (let n = 2; ; n++) {
+    const holder = await findScreenByKey(key);
+    if (!holder || holder === frame) return key;
+    key = `${stem}-${n}`;
+  }
+}
+
+function registerScreen(frame, key) {
+  frame.setPluginData(PD_SCREEN, key);
+  frame.setPluginData(PD_KIND, "screen");
+  const index = readScreenIndex();
+  for (const existingKey of Object.keys(index)) {
+    if (index[existingKey] === frame.id && existingKey !== key) delete index[existingKey];
+  }
+  index[key] = frame.id;
+  writeScreenIndex(index);
+}
+
+function describeScreen(frame, key) {
+  const page = pageOf(frame);
+  return { key, id: frame.id, name: frame.name, page: page ? page.name : undefined, width: frame.width, height: frame.height };
+}
+
+async function listScreens() {
+  const index = readScreenIndex();
+  const screens = [];
+  let changed = false;
+  for (const key of Object.keys(index)) {
+    const node = await getNodeByIdSafe(index[key]);
+    if (!node || node.removed || screenKeyOf(node) !== key) {
+      delete index[key];
+      changed = true;
+      continue;
+    }
+    screens.push(describeScreen(node, key));
+  }
+  for (const frame of topLevelFrames(figma.currentPage)) {
+    const key = screenKeyOf(frame);
+    if (key && !index[key]) {
+      index[key] = frame.id;
+      changed = true;
+      screens.push(describeScreen(frame, key));
+    }
+  }
+  if (changed) writeScreenIndex(index);
+  return screens;
+}
+
+// ----------------------------------------------------------------------------
+// 2-PASS BOTTOM-UP HIERARCHICAL AUTOLAYOUT ENGINE (keyed reconciliation)
+// Pass 1 builds or updates children before their parent frame (safe HUG / FIXED
+// sizing). Pass 2 applies FILL top-down: the queue is filled in pre-order, so a
+// parent always gets its FILL size before its children fill it.
+// ----------------------------------------------------------------------------
+function applyAutoLayout(frame, spec, direction, defaultGap) {
+  frame.layoutMode = direction;
+  const padding = normalizePadding(spec.padding);
+  frame.paddingTop = padding[0];
+  frame.paddingRight = padding[1];
+  frame.paddingBottom = padding[2];
+  frame.paddingLeft = padding[3];
+  frame.itemSpacing = typeof spec.gap === "number" && isFinite(spec.gap) ? spec.gap : defaultGap;
+
+  if (spec.alignItems !== undefined && !COUNTER_ALIGN[spec.alignItems]) warn(`"${frame.name}": alignItems "${spec.alignItems}" không hỗ trợ → dùng START`);
+  if (spec.justifyContent !== undefined && !PRIMARY_ALIGN[spec.justifyContent]) warn(`"${frame.name}": justifyContent "${spec.justifyContent}" không hỗ trợ → dùng START`);
+  try {
+    frame.counterAxisAlignItems = COUNTER_ALIGN[spec.alignItems] || "MIN";
+  } catch (e) {
+    warn(`"${frame.name}": alignItems ${spec.alignItems} không áp dụng được — ${errorMessage(e)}`);
+  }
+  frame.primaryAxisAlignItems = PRIMARY_ALIGN[spec.justifyContent] || "MIN";
+}
+
+// Sets every appearance property explicitly, so an update also clears what the spec no longer has
+function applyFrameAppearance(frame, spec) {
+  if (spec.bg) setFillColor(frame, spec.bg, "background");
+  else frame.fills = [];
+  frame.cornerRadius = isPositiveNumber(spec.cornerRadius) ? spec.cornerRadius : 0;
+  if (spec.strokeColor) {
+    setStrokeColor(frame, spec.strokeColor, "border");
+    frame.strokeWeight = isPositiveNumber(spec.strokeWeight) ? spec.strokeWeight : 1;
+  } else {
+    frame.strokes = [];
+  }
+}
+
+function sizingOf(spec) {
+  return spec.sizing && typeof spec.sizing === "object" ? spec.sizing : {};
+}
+
+function applyInitialSizing(frame, sizing, path) {
+  const fixedWidth = sizing.horizontal === "FIXED" && isPositiveNumber(sizing.width);
+  const fixedHeight = sizing.vertical === "FIXED" && isPositiveNumber(sizing.height);
+  if (sizing.horizontal === "FIXED" && !fixedWidth) warn(`${path}: sizing.horizontal FIXED nhưng thiếu width → dùng HUG`);
+  if (sizing.vertical === "FIXED" && !fixedHeight) warn(`${path}: sizing.vertical FIXED nhưng thiếu height → dùng HUG`);
+
+  // Resize first, then set sizing modes (resize would otherwise flip HUG axes to FIXED)
+  if (fixedWidth || fixedHeight) {
+    frame.resize(fixedWidth ? sizing.width : frame.width, fixedHeight ? sizing.height : frame.height);
+  }
+  frame.layoutSizingHorizontal = fixedWidth ? "FIXED" : "HUG";
+  frame.layoutSizingVertical = fixedHeight ? "FIXED" : "HUG";
+}
+
+// Effective sizing the engine gives a container (same rules as packages/core/validator.js)
+function containerSizing(spec) {
+  const sizing = sizingOf(spec);
+  const axis = (mode, size) => (mode === "FIXED" && isPositiveNumber(size) ? "FIXED" : mode === "FILL" ? "FILL" : "HUG");
+  return { horizontal: axis(sizing.horizontal, sizing.width), vertical: axis(sizing.vertical, sizing.height) };
+}
+
+function childSizing(child, stretchAxis) {
+  const sizing = Object.assign({}, sizingOf(child));
+  if (stretchAxis && !sizing[stretchAxis]) sizing[stretchAxis] = "FILL";
+  return sizing;
+}
+
+// Mirror of findFillConflicts() in packages/core/validator.js — keep messages in sync
+function findFillConflicts(parentName, parentSizing, isHorizontal, children, stretchAxis) {
+  const messages = [];
+  const validChildren = children.filter(c => c && typeof c === "object" && !Array.isArray(c));
+  for (const axis of ["horizontal", "vertical"]) {
+    if (parentSizing[axis] !== "HUG") continue;
+    const fillChildren = validChildren.filter(c => childSizing(c, stretchAxis)[axis] === "FILL");
+    if (fillChildren.length === 0) continue;
+    const names = fillChildren.map(c => `"${c.name || c.componentName || c.type || "node"}"`).slice(0, 3).join(", ");
+    const isPrimaryAxis = (axis === "horizontal") === isHorizontal;
+    if (isPrimaryAxis) {
+      messages.push(`"${parentName}" HUG theo chiều ${AXIS_LABEL[axis]} nhưng con ${names} FILL cùng chiều → xung đột HUG/FILL. Đặt cha FILL hoặc FIXED (có ${axis === "horizontal" ? "width" : "height"}).`);
+    } else if (fillChildren.length === validChildren.length) {
+      messages.push(`"${parentName}" HUG theo chiều ${AXIS_LABEL[axis]} và mọi con đều FILL chiều này → không con nào xác định kích thước, dễ sụp layout. Cho ít nhất một con HUG/FIXED hoặc đặt cha FIXED.`);
+    }
+  }
+  return messages;
+}
+
+function describeSpec(spec, index) {
+  if (!spec || typeof spec !== "object") return `[${index}]`;
+  return `[${index}] "${spec.name || spec.componentName || spec.type || "node"}"`;
+}
+
+function countLeafInstances(spec) {
+  if (!spec || typeof spec !== "object") return 0;
+  if (spec.componentName !== undefined || spec.type === "INSTANCE") return 1;
+  return Array.isArray(spec.children) ? spec.children.reduce((sum, child) => sum + countLeafInstances(child), 0) : 0;
+}
+
+function applyFills(queue) {
+  for (const entry of queue) {
+    const node = entry.node;
+    const parent = node.parent;
+    if (node.removed || !parent || !("layoutMode" in parent) || parent.layoutMode === "NONE") {
+      if (!node.removed) warn(`"${node.name}": FILL chỉ dùng được khi cha là auto-layout → bỏ qua`);
+      continue;
+    }
+    try {
+      if (entry.horizontal === "FILL") node.layoutSizingHorizontal = "FILL";
+      if (entry.vertical === "FILL") node.layoutSizingVertical = "FILL";
+    } catch (e) {
+      warn(`Không đặt được FILL cho "${node.name}": ${errorMessage(e)}`);
+    }
+  }
+}
+
+function placeholderSpec(spec) {
+  const stored = { componentName: spec.componentName, isFallback: true };
+  for (const key of ["properties", "width", "height", "sizing", "labels", "textOverrides"]) {
+    if (spec[key] !== undefined) stored[key] = spec[key];
+  }
+  return stored;
+}
+
+async function configureInstance(instance, spec, master, label) {
+  const size = targetSize(spec);
+  if (size.width || size.height) {
+    try {
+      instance.resize(size.width || instance.width, size.height || instance.height);
+      instance.setPluginData(PD_RESIZED, "1");
+    } catch (e) {
+      warn(`${label}: không resize được về ${size.width || "auto"}×${size.height || "auto"} — ${errorMessage(e)}`);
+    }
+  } else if (readData(instance, PD_RESIZED)) {
+    // The size came from an earlier render and is no longer in the spec: back to the component's size
+    try {
+      instance.resize(master.width, master.height);
+    } catch (e) {
+      warn(`${label}: không trả được về kích thước gốc — ${errorMessage(e)}`);
+    }
+    instance.setPluginData(PD_RESIZED, "");
+  }
+  await applyInstanceProperties(instance, spec, componentDefinitions(master), label);
+  await applyTextOverrides(instance, spec, label);
+}
+
+function styleText(text, spec) {
+  text.fontName = { family: BASE_FONT_FAMILY, style: resolveFontStyle(spec.fontWeight || "Regular") };
+  text.fontSize = isPositiveNumber(spec.fontSize) ? spec.fontSize : 14;
+  text.characters = String(spec.text !== undefined ? spec.text : (spec.characters !== undefined ? spec.characters : ""));
+  if (spec.name) text.name = spec.name;
+  setFillColor(text, spec.color || "#0F172A", "text");
+  text.textAlignHorizontal = TEXT_ALIGN[String(spec.textAlign || "").toUpperCase()] || "LEFT";
+  const sizing = sizingOf(spec);
+  if (sizing.horizontal === "FIXED" && isPositiveNumber(sizing.width)) {
+    text.textAutoResize = "HEIGHT";
+    text.resize(sizing.width, text.height);
+  }
+}
+
+function createBuilder(options) {
+  const ctx = {
+    fillQueue: [],
+    counts: { success: 0, fallback: 0, built: 0 },
+    stats: { created: 0, updated: 0, removed: 0, kept: 0 },
+    total: options.total || 0,
+    prune: options.prune !== false,
+    absolute: Boolean(options.absolute)
+  };
+
+  function queueFill(node, spec, stretchAxis) {
+    if (ctx.absolute) return;
+    const sizing = childSizing(spec, stretchAxis);
+    if (sizing.horizontal === "FILL" || sizing.vertical === "FILL") {
+      ctx.fillQueue.push({ node, horizontal: sizing.horizontal, vertical: sizing.vertical });
+    }
+  }
+
+  // Leaves: apply explicit HUG, and drop a FILL left over from a previous render
+  function applyLeafSizing(node, spec, stretchAxis) {
+    if (ctx.absolute) return;
+    const sizing = childSizing(spec, stretchAxis);
+    const canHug = node.type === "TEXT" || ("layoutMode" in node && node.layoutMode !== "NONE");
+    for (const axis of ["horizontal", "vertical"]) {
+      const prop = axis === "horizontal" ? "layoutSizingHorizontal" : "layoutSizingVertical";
+      const current = node[prop];
+      if (sizing[axis] === "HUG" && canHug && current !== "HUG") trySet(node, prop, "HUG");
+      else if (sizing[axis] !== "FILL" && current === "FILL") trySet(node, prop, canHug ? "HUG" : "FIXED");
+    }
+  }
+
+  async function reconcileText(current, spec, key, stretchAxis) {
+    let node;
+    if (current && current.type === "TEXT" && readData(current, PD_KIND) === "text") {
+      node = current;
+      ctx.stats.updated++;
+    } else {
+      node = figma.createText();
+      ctx.stats.created++;
+    }
+    styleText(node, spec);
+    markNode(node, key, "text");
+    if (ctx.absolute) placeAt(node, spec);
+    applyLeafSizing(node, spec, stretchAxis);
+    queueFill(node, spec, stretchAxis);
+    return node;
+  }
+
+  async function reconcileInstance(current, spec, key, stretchAxis) {
+    ctx.counts.built++;
+    postProgress(ctx.counts.built, ctx.total, spec.componentName || spec.nodeId || "Component");
+    const misses = [];
+    const master = spec.isFallback === true ? null : await findMasterComponent(spec, misses);
+    let node = null;
+
+    if (master && typeof master.createInstance === "function") {
+      const family = componentFamily(master);
+      const label = `"${spec.componentName || master.name}"`;
+      if (current && current.type === "INSTANCE" && readData(current, PD_KIND) === "instance") {
+        node = current;
+        if (readData(current, PD_COMPONENT) !== family.id) {
+          // Different component for the same key: swap keeps the node (id, position, comments)
+          try {
+            current.swapComponent(master);
+          } catch (e) {
+            warn(`${label}: không swap được sang component mới → dựng lại — ${errorMessage(e)}`);
+            node = null;
+          }
+        }
+      }
+      if (node) ctx.stats.updated++;
+      else {
+        node = master.createInstance();
+        ctx.stats.created++;
+      }
+      markNode(node, key, "instance");
+      node.setPluginData(PD_COMPONENT, family.id);
+      await configureInstance(node, spec, master, label);
+      ctx.counts.success++;
+    } else {
+      if (spec.isFallback !== true) {
+        warn(`Không tìm thấy master component "${spec.componentName || spec.nodeId}" (${misses.join("; ") || "thiếu componentName"}) → dựng placeholder.`);
+      }
+      const stored = JSON.stringify(placeholderSpec(spec));
+      if (current && readData(current, PD_KIND) === "placeholder" && readData(current, PD_SPEC) === stored) {
+        node = current; // unchanged placeholder: keep it as is
+        ctx.stats.updated++;
+      } else {
+        node = createFallbackComponent(spec);
+        node.setPluginData(PD_SPEC, stored);
+        ctx.stats.created++;
+      }
+      markNode(node, key, "placeholder");
+      ctx.counts.fallback++;
+    }
+
+    if (ctx.absolute) placeAt(node, spec);
+    applyLeafSizing(node, spec, stretchAxis);
+    queueFill(node, spec, stretchAxis);
+    return node;
+  }
+
+  async function reconcileContainer(current, spec, key, path, stretchAxis, options) {
+    const type = typeof spec.type === "string" ? spec.type.toUpperCase() : "";
+    if (type && !CONTAINER_TYPES.includes(type)) warn(`${path}: type "${spec.type}" không hỗ trợ → dựng như CONTAINER`);
+    const horizontal = spec.direction ? spec.direction === "HORIZONTAL" : type === "ROW";
+
+    let frame;
+    if (current && current.type === "FRAME" && readData(current, PD_KIND) === "container") {
+      frame = current;
+      ctx.stats.updated++;
+    } else {
+      frame = figma.createFrame();
+      ctx.stats.created++;
+    }
+    markNode(frame, key, "container");
+    frame.name = spec.name || (horizontal ? "Row" : "Column");
+    applyAutoLayout(frame, spec, horizontal ? "HORIZONTAL" : "VERTICAL", 16);
+    applyFrameAppearance(frame, spec);
+    queueFill(frame, spec, stretchAxis);
+
+    // PASS 1: build / update children FIRST (bottom-up), then size the frame safely
+    if (!(options && options.keepChildren)) {
+      await reconcileChildren(frame, spec, spec.children, path, containerSizing(spec));
+    }
+    applyInitialSizing(frame, sizingOf(spec), path);
+    return frame;
+  }
+
+  function reconcileNode(current, spec, key, path, stretchAxis, options) {
+    const kind = specKind(spec);
+    if (kind === "text") return reconcileText(current, spec, key, stretchAxis);
+    if (kind === "instance") return reconcileInstance(current, spec, key, stretchAxis);
+    return reconcileContainer(current, spec, key, path, stretchAxis, options);
+  }
+
+  async function reconcileChildren(frame, parentSpec, children, path, parentSizing) {
+    const list = children === undefined ? [] : children;
+    if (!Array.isArray(list)) {
+      warn(`${path}: "children" phải là mảng — giữ nguyên nội dung cũ`);
+      return;
+    }
+    const isHorizontal = frame.layoutMode === "HORIZONTAL";
+    const stretchAxis = !ctx.absolute && parentSpec.alignItems === "STRETCH" ? (isHorizontal ? "vertical" : "horizontal") : null;
+    if (!ctx.absolute) {
+      for (const message of findFillConflicts(parentSpec.name || path, parentSizing, isHorizontal, list, stretchAxis)) {
+        warn(`${path}: ${message}`);
+      }
+    }
+
+    // Existing children: managed ones by key; the rest was added by hand and is left alone
+    const existing = new Map();
+    const duplicatesOnCanvas = [];
+    const unmanaged = [];
+    for (const child of frame.children) {
+      const key = readData(child, PD_KEY);
+      if (!key) unmanaged.push(child);
+      else if (existing.has(key)) duplicatesOnCanvas.push(child);
+      else existing.set(key, child);
+    }
+
+    const { keys, duplicates } = assignKeys(list);
+    if (duplicates.length > 0) warn(`${path}: key bị trùng giữa các node cùng cấp: ${[...new Set(duplicates)].join(", ")}`);
+
+    const ordered = [];
+    const replaced = [];
+    for (let i = 0; i < list.length; i++) {
+      const childPath = `${path} > ${describeSpec(list[i], i)}`;
+      if (!keys[i]) {
+        warn(`${childPath}: node không hợp lệ (cần object)`);
+        continue;
+      }
+      const current = existing.get(keys[i]) || null;
+      try {
+        const node = await reconcileNode(current, list[i], keys[i], childPath, stretchAxis);
+        if (current && node !== current) replaced.push(current);
+        ordered.push(node);
+      } catch (e) {
+        warn(`${childPath}: lỗi khi dựng — ${errorMessage(e)}`);
+        if (current) ordered.push(current);
+      }
+    }
+
+    const toRemove = replaced.concat(duplicatesOnCanvas);
+    if (ctx.prune) {
+      for (const node of existing.values()) {
+        if (!ordered.includes(node) && !replaced.includes(node)) toRemove.push(node);
+      }
+    }
+    for (const node of toRemove) {
+      if (!node.removed) {
+        node.remove();
+        ctx.stats.removed++;
+      }
+    }
+
+    // Managed children first, in spec order; hand-made layers keep their relative order after them
+    ordered.forEach((node, index) => {
+      if (frame.children[index] !== node) frame.insertChild(index, node);
+    });
+
+    if (unmanaged.length > 0) {
+      ctx.stats.kept += unmanaged.length;
+      const names = unmanaged.slice(0, 3).map(n => `"${n.name}"`).join(", ");
+      warn(`${path}: giữ lại ${unmanaged.length} layer không do công cụ tạo (${names}${unmanaged.length > 3 ? ", …" : ""})`);
+    }
+  }
+
+  return { ctx, reconcileChildren, reconcileNode };
+}
+
+async function buildInto(root, payload, isTree) {
+  const tree = payload.layout || payload.tree;
+  if (isTree && (!tree || typeof tree !== "object" || Array.isArray(tree))) throw new Error('"layout" phải là object');
+
+  const builder = createBuilder({
+    total: isTree ? countLeafInstances(tree) : payload.instances.filter(i => i && i.type !== "TEXT").length,
+    prune: payload.mode !== "patch",
+    absolute: !isTree
+  });
+  const fixed = { horizontal: "FIXED", vertical: "FIXED" };
+  if (!isTree) {
+    await builder.reconcileChildren(root, {}, payload.instances, "instances", fixed);
+  } else if (String(tree.type || "").toUpperCase() === "SCREEN" || tree.isRootContainer) {
+    await builder.reconcileChildren(root, tree, tree.children, "layout", fixed);
+  } else {
+    await builder.reconcileChildren(root, {}, [tree], "layout", fixed);
+  }
+
+  // PASS 2: top-down resolution of FILL constraints
+  applyFills(builder.ctx.fillQueue);
+  return builder.ctx;
+}
+
+// ----------------------------------------------------------------------------
+// READ BACK: Figma frame → Declarative Layout JSON (v2.0, or v1.0 for absolute screens)
+// ----------------------------------------------------------------------------
+const REVERSE_COUNTER_ALIGN = { CENTER: "CENTER", MAX: "END", BASELINE: "BASELINE" };
+const REVERSE_PRIMARY_ALIGN = { CENTER: "CENTER", MAX: "END", SPACE_BETWEEN: "SPACE_BETWEEN" };
+const MAX_READ_NODES = 2000;
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function solidHex(paints) {
+  if (!Array.isArray(paints)) return undefined;
+  const paint = paints.find(p => p.type === "SOLID" && p.visible !== false);
+  return paint ? rgbToHex(paint.color) : undefined;
+}
+
+function compact(object) {
+  for (const key of Object.keys(object)) {
+    if (object[key] === undefined) delete object[key];
+  }
+  return object;
+}
+
+function readPadding(frame) {
+  const values = [frame.paddingTop, frame.paddingRight, frame.paddingBottom, frame.paddingLeft].map(round2);
+  if (values.every(v => v === 0)) return undefined;
+  return values.every(v => v === values[0]) ? values[0] : values;
+}
+
+// Only what differs from the engine's defaults: FILL, and FIXED sizes that are not the natural size
+function readSizing(node, parent, natural) {
+  const inAutoLayout = parent && "layoutMode" in parent && parent.layoutMode !== "NONE";
+  const sizing = {};
+  for (const [axis, prop, dim] of [["horizontal", "layoutSizingHorizontal", "width"], ["vertical", "layoutSizingVertical", "height"]]) {
+    let mode;
+    try {
+      mode = node[prop];
+    } catch (e) {
+      mode = undefined;
+    }
+    if (mode === "FILL" && inAutoLayout) {
+      sizing[axis] = "FILL";
+    } else if (mode === "FIXED" && !(natural && Math.abs(natural[dim] - node[dim]) < 0.5)) {
+      sizing[axis] = "FIXED";
+      sizing[dim] = round2(node[dim]);
+    }
+  }
+  return Object.keys(sizing).length > 0 ? sizing : undefined;
+}
+
+function readInstanceProps(instance, family) {
+  let definitions = {};
+  try {
+    definitions = family.componentPropertyDefinitions || {};
+  } catch (e) {
+    definitions = {};
+  }
+  // Props the engine set are always written out (re-pushing must reproduce them, e.g. Icon Leading),
+  // other props only when they differ from the component default
+  const setByEngine = readJsonData(instance, PD_PROPS);
+  const props = {};
+  for (const [key, prop] of Object.entries(instance.componentProperties || {})) {
+    if (prop.type === "INSTANCE_SWAP") continue;
+    const definition = definitions[key];
+    if (!(key in setByEngine) && definition && definition.defaultValue === prop.value) continue;
+    props[cleanPropName(key)] = prop.value;
+  }
+  return props;
+}
+
+// options.shallow: containers without their children (used as the base of a partial update)
+async function serializeNode(node, parent, budget, options) {
+  if (node.visible === false) {
+    budget.hidden++;
+    return null;
+  }
+  if (++budget.count > MAX_READ_NODES) {
+    budget.truncated = true;
+    return null;
+  }
+  const key = readData(node, PD_KEY) || undefined;
+  const kind = readData(node, PD_KIND);
+
+  if (kind === "placeholder") {
+    // Exactly the spec it was built from, so pushing it back reuses the placeholder
+    return compact(Object.assign({}, readJsonData(node, PD_SPEC), { key }));
+  }
+
+  if (node.type === "INSTANCE") {
+    let main = null;
+    try {
+      main = await node.getMainComponentAsync();
+    } catch (e) {
+      main = null;
+    }
+    if (!main) {
+      budget.skipped++;
+      return null;
+    }
+    const family = componentFamily(main);
+    const properties = readInstanceProps(node, family);
+    return compact({
+      componentName: family.name,
+      key,
+      nodeId: family.id,
+      properties: Object.keys(properties).length > 0 ? properties : undefined,
+      sizing: readSizing(node, parent, { width: main.width, height: main.height })
+    });
+  }
+
+  if (node.type === "TEXT") {
+    const style = node.fontName && node.fontName !== figma.mixed ? node.fontName.style : undefined;
+    return compact({
+      type: "TEXT",
+      key,
+      text: node.characters,
+      fontSize: typeof node.fontSize === "number" ? round2(node.fontSize) : undefined,
+      fontWeight: style && style !== "Regular" ? style : undefined,
+      color: solidHex(node.fills),
+      textAlign: node.textAlignHorizontal && node.textAlignHorizontal !== "LEFT" ? node.textAlignHorizontal : undefined,
+      sizing: readSizing(node, parent)
+    });
+  }
+
+  if ("children" in node && ["FRAME", "GROUP", "SECTION", "COMPONENT"].includes(node.type)) {
+    const autoLayout = "layoutMode" in node && node.layoutMode !== "NONE";
+    if (!autoLayout) budget.approximated++;
+    const horizontal = autoLayout && node.layoutMode === "HORIZONTAL";
+    const defaultName = horizontal ? "Row" : "Column";
+    const spec = compact({
+      type: horizontal ? "ROW" : "CONTAINER",
+      key,
+      name: node.name && node.name !== defaultName ? node.name : undefined,
+      gap: autoLayout && round2(node.itemSpacing) !== 16 ? round2(node.itemSpacing) : undefined,
+      padding: autoLayout ? readPadding(node) : undefined,
+      alignItems: autoLayout ? REVERSE_COUNTER_ALIGN[node.counterAxisAlignItems] : undefined,
+      justifyContent: autoLayout ? REVERSE_PRIMARY_ALIGN[node.primaryAxisAlignItems] : undefined,
+      bg: solidHex(node.fills),
+      cornerRadius: typeof node.cornerRadius === "number" && node.cornerRadius > 0 ? round2(node.cornerRadius) : undefined,
+      strokeColor: solidHex(node.strokes),
+      sizing: readSizing(node, parent)
+    });
+    if (options && options.shallow) return spec;
+    // Absolute layers are approximated as a vertical stack in reading order
+    const children = autoLayout ? node.children.slice() : node.children.slice().sort((a, b) => a.y - b.y || a.x - b.x);
+    spec.children = [];
+    for (const child of children) {
+      const childSpec = await serializeNode(child, node, budget);
+      if (childSpec) spec.children.push(childSpec);
+    }
+    return spec;
+  }
+
+  budget.skipped++;
+  return null;
+}
+
+async function serializeScreen(root) {
+  const budget = { count: 0, hidden: 0, skipped: 0, approximated: 0, truncated: false };
+  const key = screenKeyOf(root) || undefined;
+  const screen = compact({
+    name: root.name,
+    key,
+    // Unmanaged frames are addressed by id; pushing the layout back adopts the frame
+    targetNodeId: key ? undefined : root.id,
+    width: round2(root.width),
+    height: round2(root.height),
+    bg: solidHex(root.fills)
+  });
+
+  let layout;
+  if (!("layoutMode" in root) || root.layoutMode === "NONE") {
+    screen.layoutMode = "NONE";
+    const instances = [];
+    for (const child of root.children) {
+      let spec = await serializeNode(child, root, budget);
+      if (!spec) continue;
+      if (spec.componentName === undefined && spec.type !== "TEXT") {
+        // v1.0 only knows components and text: nested frames become placeholders
+        spec = compact({ componentName: child.name, key: spec.key, isFallback: true });
+      }
+      delete spec.sizing;
+      spec.x = round2(child.x);
+      spec.y = round2(child.y);
+      if (spec.componentName !== undefined) {
+        spec.width = round2(child.width);
+        spec.height = round2(child.height);
+      }
+      instances.push(spec);
+    }
+    layout = { version: "1.0", engine: "ascii-figma-assembler", screen, instances };
+  } else {
+    screen.layoutMode = root.layoutMode;
+    const tree = compact({
+      type: "SCREEN",
+      direction: root.layoutMode,
+      padding: readPadding(root),
+      gap: round2(root.itemSpacing) || undefined,
+      alignItems: REVERSE_COUNTER_ALIGN[root.counterAxisAlignItems],
+      justifyContent: REVERSE_PRIMARY_ALIGN[root.primaryAxisAlignItems]
+    });
+    tree.children = [];
+    for (const child of root.children) {
+      const spec = await serializeNode(child, root, budget);
+      if (spec) tree.children.push(spec);
+    }
+    layout = { version: "2.0", engine: "bottom-up-autolayout", screen, layout: tree };
+  }
+
+  if (budget.truncated) warn(`Màn hình quá lớn: chỉ đọc ${MAX_READ_NODES} node đầu tiên`);
+  if (budget.approximated > 0) warn(`${budget.approximated} frame không dùng auto-layout được xấp xỉ thành cột dọc`);
+  if (budget.skipped > 0) warn(`Bỏ qua ${budget.skipped} layer không biểu diễn được (vector, hình, ảnh...)`);
+  if (budget.hidden > 0) warn(`Bỏ qua ${budget.hidden} layer đang ẩn`);
+  return layout;
+}
+
+// ----------------------------------------------------------------------------
+// ASSEMBLER MODULE: Build Screen with AutoLayout or Absolute Coordinates
+// ----------------------------------------------------------------------------
+function topLevelFrames(page) {
+  const frames = [];
+  for (const node of page.children) {
+    if (node.type === "FRAME") frames.push(node);
+    else if (node.type === "SECTION") {
+      for (const child of node.children) if (child.type === "FRAME") frames.push(child);
+    }
+  }
+  return frames;
+}
+
+// In-place update target, most explicit signal first:
+// screen.key → targetNodeId → target: "selection" → unique name among managed screens
+async function findTargetFrame(screen) {
+  const key = typeof screen.key === "string" ? screen.key.trim() : "";
+  if (key) {
+    const byKey = await findScreenByKey(key);
+    if (byKey) return { root: byKey, via: "key" };
+  }
+
+  const nodeId = screen.targetNodeId || screen.id;
+  if (nodeId) {
+    const found = await getNodeByIdSafe(nodeId);
+    if (found && found.type === "FRAME") return { root: found, via: "targetNodeId" };
+    warn(`targetNodeId "${nodeId}" không tồn tại hoặc không phải FRAME → ${key || !screen.name ? "tạo frame mới" : "thử khớp theo tên"}`);
+  }
+
+  if (screen.target === "selection") {
+    const selection = figma.currentPage.selection;
+    if (selection.length === 1 && selection[0].type === "FRAME") return { root: selection[0], via: "selection" };
+    warn('screen.target = "selection" nhưng không có đúng 1 frame đang được chọn → tạo frame mới');
+  }
+
+  // Name matching only considers screens this engine created: hand-made frames are never taken by name
+  if (!key && screen.name) {
+    const wanted = String(screen.name).trim().toLowerCase();
+    const sameName = topLevelFrames(figma.currentPage).filter(n => n.name.trim().toLowerCase() === wanted);
+    const managed = sameName.filter(n => screenKeyOf(n));
+    if (managed.length === 1) return { root: managed[0], via: "name" };
+    if (managed.length > 1) {
+      warn(`Có ${managed.length} màn hình tên "${screen.name}" → tạo frame mới. Dùng screen.key để cập nhật đúng màn hình.`);
+    } else if (sameName.length > 0) {
+      warn(`Frame "${screen.name}" đã có nhưng không do công cụ tạo → giữ nguyên và tạo frame mới (dùng targetNodeId nếu muốn thay nó).`);
+    }
+  }
+  return { root: null, via: "new" };
+}
+
+function configureRootFrame(frame, payload, isTree, width, height) {
+  const screen = payload.screen || {};
+  if (!isTree) {
+    frame.layoutMode = "NONE"; // ABSOLUTE COORDINATES
+    frame.resize(width, height);
+    return;
+  }
+
+  const tree = payload.layout || payload.tree || {};
+  const isScreenTree = String(tree.type || "").toUpperCase() === "SCREEN" || tree.isRootContainer;
+  const horizontal = screen.layoutMode === "HORIZONTAL" || tree.direction === "HORIZONTAL";
+  applyAutoLayout(frame, {
+    padding: isScreenTree && tree.padding !== undefined ? tree.padding : screen.padding,
+    gap: isScreenTree && typeof tree.gap === "number" ? tree.gap : (typeof screen.gap === "number" ? screen.gap : 0),
+    alignItems: isScreenTree ? tree.alignItems : undefined,
+    justifyContent: isScreenTree ? tree.justifyContent : undefined
+  }, horizontal ? "HORIZONTAL" : "VERTICAL", 0);
+
+  // The screen is the fixed anchor every FILL resolves against
+  frame.resize(width, height);
+  frame.primaryAxisSizingMode = "FIXED";
+  frame.counterAxisSizingMode = "FIXED";
+  if (frame.parent && frame.parent.type !== "PAGE" && "layoutMode" in frame.parent && frame.parent.layoutMode !== "NONE") {
+    trySizing(frame, "FIXED", "FIXED");
+  }
+}
+
+function placeNewFrame(frame, screen, width, height) {
+  if (typeof screen.x === "number" && typeof screen.y === "number") {
+    frame.x = screen.x;
+    frame.y = screen.y;
+  } else {
+    const center = figma.viewport.center;
+    frame.x = Math.round(center.x - width / 2);
+    frame.y = Math.round(center.y - height / 2);
+  }
+}
+
+async function focusNode(node) {
+  const page = pageOf(node);
+  if (page && page !== figma.currentPage) {
+    try {
+      await figma.setCurrentPageAsync(page);
+    } catch (e) {
+      warn(`Không chuyển được sang trang "${page.name}": ${errorMessage(e)}`);
+      return;
+    }
+  }
+  figma.currentPage.selection = [node];
+  figma.viewport.scrollAndZoomIntoView([node]);
+}
+
+async function resolveScreenTarget(payload) {
+  if (payload.key) {
+    const byKey = await findScreenByKey(String(payload.key));
+    if (!byKey) throw new Error(`Không có màn hình với key "${payload.key}"`);
+    return byKey;
+  }
+  const target = await resolveTargetNode(payload.targetNodeId || (payload.screen && payload.screen.targetNodeId));
+  if (!target) throw new Error("Cần key, targetNodeId hoặc chọn một frame trên canvas");
+  return target;
+}
+
+// ----------------------------------------------------------------------------
+// PARTIAL UPDATE: change a few nodes by key without re-sending the screen
+// ----------------------------------------------------------------------------
+function keyedChildren(node) {
+  return "children" in node && node.type !== "INSTANCE" ? node.children.filter(child => readData(child, PD_KEY)) : [];
+}
+
+// "key" (unique on the screen), a full key path, or its end ("list/a" matches "f.0/list/a")
+function findNodeByKeyPath(root, target) {
+  const matches = [];
+  const exact = [];
+  const isPath = target.includes("/");
+  const walk = (node, parentPath) => {
+    for (const child of keyedChildren(node)) {
+      const key = readData(child, PD_KEY);
+      const nodePath = parentPath ? `${parentPath}/${key}` : key;
+      if (nodePath === target) exact.push({ node: child, path: nodePath });
+      else if (isPath ? nodePath.endsWith(`/${target}`) : key === target) matches.push({ node: child, path: nodePath });
+      walk(child, nodePath);
+    }
+  };
+  walk(root, "");
+  if (exact.length === 1) return { node: exact[0].node };
+  if (matches.length === 1) return { node: matches[0].node };
+  if (matches.length === 0) return { error: `Không có node với key "${target}" trên màn hình (xem key: pull --keys)` };
+  return { error: `key "${target}" có ở ${matches.length} chỗ (${matches.slice(0, 3).map(m => m.path).join(", ")}) — dùng đường dẫn đầy đủ` };
+}
+
+// Patch onto the node's current state: null removes a field, properties merge by name (case-insensitive)
+function mergeSpec(base, patch) {
+  const result = JSON.parse(JSON.stringify(base));
+  for (const field of Object.keys(patch)) {
+    const value = patch[field];
+    if (field === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+      const props = result.properties || {};
+      for (const name of Object.keys(value)) {
+        const wanted = cleanPropName(name).toLowerCase();
+        for (const existing of Object.keys(props)) {
+          if (cleanPropName(existing).toLowerCase() === wanted) delete props[existing];
+        }
+        if (value[name] !== null) props[name] = value[name];
+      }
+      result.properties = props;
+    } else if (value === null) {
+      delete result[field];
+    } else if (value && typeof value === "object" && !Array.isArray(value) && result[field] && typeof result[field] === "object") {
+      result[field] = Object.assign({}, result[field], value);
+    } else {
+      result[field] = value;
+    }
+  }
+  return result;
+}
+
+async function handleUpdateNodes(payload, requestId) {
+  if (!payload.key) throw new Error('update-nodes cần "key" của màn hình');
+  if (!Array.isArray(payload.set) || payload.set.length === 0) throw new Error('update-nodes cần mảng "set"');
+  const screen = await findScreenByKey(String(payload.key));
+  if (!screen) throw new Error(`Không có màn hình với key "${payload.key}"`);
+
+  await preloadBaseFonts();
+  const absolute = !("layoutMode" in screen) || screen.layoutMode === "NONE";
+  const builder = createBuilder({ total: payload.set.length, absolute });
+  const touched = [];
+  const notFound = [];
+
+  for (const entry of payload.set) {
+    if (!entry || typeof entry !== "object" || typeof entry.key !== "string") {
+      warn('update-nodes: mỗi phần tử của "set" cần "key"');
+      continue;
+    }
+    const found = findNodeByKeyPath(screen, entry.key);
+    if (found.error) {
+      notFound.push(entry.key);
+      warn(found.error);
+      continue;
+    }
+    const node = found.node;
+    const parent = node.parent;
+    const base = (await serializeNode(node, parent, { count: 0, hidden: 0, skipped: 0, approximated: 0 }, { shallow: true })) || {};
+    if (absolute && parent === screen) {
+      base.x = node.x;
+      base.y = node.y;
+    }
+    const patch = Object.assign({}, entry);
+    delete patch.key;
+    const spec = mergeSpec(base, patch);
+    const index = parent.children.indexOf(node);
+    try {
+      const updated = await builder.reconcileNode(node, spec, readData(node, PD_KEY), `update > ${entry.key}`, null, { keepChildren: true });
+      if (updated !== node) {
+        parent.insertChild(index, updated);
+        node.remove();
+        builder.ctx.stats.removed++;
+      }
+      touched.push(updated);
+    } catch (e) {
+      warn(`update > ${entry.key}: ${errorMessage(e)}`);
+    }
+  }
+
+  applyFills(builder.ctx.fillQueue);
+  if (touched.length === 0) throw new Error(`Không cập nhật được node nào${notFound.length ? ` (không tìm thấy: ${notFound.join(", ")})` : ""}`);
+  if (payload.linkColors !== false) {
+    try {
+      await loadColorLibrary();
+      for (const node of touched) await linkColors(node);
+    } catch (e) {
+      warn(`Liên kết màu thất bại: ${errorMessage(e)}`);
+    }
+  }
+
+  postActionResult(requestId, "update-nodes", {
+    screenName: screen.name,
+    screenId: screen.id,
+    screenKey: String(payload.key),
+    changes: builder.ctx.stats,
+    successCount: builder.ctx.counts.success,
+    fallbackCount: builder.ctx.counts.fallback,
+    notFound: notFound.length ? notFound : undefined
+  });
+}
+
+function postActionResult(requestId, action, data) {
+  figma.ui.postMessage(Object.assign({ type: "assemble-complete", success: true, requestId, action, warnings: assemblyWarnings.slice() }, data));
+}
+
+async function handleAction(payload, requestId) {
+  const action = payload.action;
+
+  if (action === "list-screens") {
+    postActionResult(requestId, action, { screens: await listScreens() });
+    return;
+  }
+
+  if (action === "delete-screen") {
+    if (!payload.key) throw new Error('delete-screen cần "key"');
+    const frame = await findScreenByKey(String(payload.key));
+    if (!frame) throw new Error(`Không có màn hình với key "${payload.key}"`);
+    const deleted = describeScreen(frame, String(payload.key));
+    frame.remove();
+    const index = readScreenIndex();
+    delete index[payload.key];
+    writeScreenIndex(index);
+    postActionResult(requestId, action, { deleted, screenName: deleted.name, screenId: deleted.id });
+    return;
+  }
+
+  if (action === "update-nodes") {
+    await handleUpdateNodes(payload, requestId);
+    return;
+  }
+
+  if (action === "read-screen") {
+    const target = await resolveScreenTarget(payload);
+    const layout = await serializeScreen(target);
+    postActionResult(requestId, action, { layout, screenName: target.name, screenId: target.id, screenKey: screenKeyOf(target) || undefined });
+    return;
+  }
+
+  if (action === "inspect-colors" || action === "link-colors") {
+    const target = await resolveScreenTarget(payload);
+    await loadColorLibrary();
+    const linked = action === "link-colors" ? await linkColors(target) : null;
+    const report = await inspectColors(target);
+    postActionResult(requestId, action, {
+      screenName: target.name,
+      screenId: target.id,
+      linkedColors: linked ? linked.updated : undefined,
+      inspectionReport: report
+    });
+    return;
+  }
+
+  throw new Error(`action không hỗ trợ: ${action}`);
+}
+
+async function handleAssembleLayout(payload) {
+  assemblyWarnings = [];
+  colorHints.clear();
+  const requestId = payload && typeof payload === "object" ? payload.requestId : undefined;
+  let createdRoot = null;
+  let staging = null;
+
+  try {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Payload phải là object JSON");
+    if (payload.action) {
+      await handleAction(payload, requestId);
+      return;
+    }
+
+    const isTree = Boolean(payload.layout || payload.tree);
+    if (!isTree && !Array.isArray(payload.instances)) {
+      throw new Error('Payload cần "layout" (schema v2.0) hoặc mảng "instances" (schema v1.0)');
+    }
+
+    await preloadBaseFonts();
+    const screen = payload.screen || {};
+    const width = isPositiveNumber(screen.width) ? screen.width : 1440;
+    const height = isPositiveNumber(screen.height) ? screen.height : (isTree ? 960 : 900);
+    const target = await findTargetFrame(screen);
+    let root;
+    let ctx;
+
+    if (!target.root) {
+      root = createdRoot = figma.createFrame();
+      root.fills = [];
+      placeNewFrame(root, screen, width, height);
+      configureRootFrame(root, payload, isTree, width, height);
+      ctx = await buildInto(root, payload, isTree);
+    } else if (!screenKeyOf(target.root)) {
+      // A frame this engine did not create: build aside first, then replace its content once
+      staging = figma.createFrame();
+      staging.name = `${screen.name || target.root.name} (đang dựng…)`;
+      staging.fills = [];
+      placeNewFrame(staging, screen, width, height);
+      configureRootFrame(staging, payload, isTree, width, height);
+      ctx = await buildInto(staging, payload, isTree);
+
+      root = target.root;
+      if (payload.mode !== "patch") {
+        for (const child of root.children.slice()) child.remove();
+      }
+      configureRootFrame(root, payload, isTree, width, height);
+      for (const child of staging.children.slice()) root.appendChild(child);
+      applyFills(ctx.fillQueue);
+      staging.remove();
+      staging = null;
+      warn(`Frame "${root.name}" chưa do công cụ quản lý → lần này đã thay toàn bộ nội dung (Cmd+Z để hoàn tác). Từ lần sau chỉ cập nhật phần thay đổi.`);
+    } else {
+      // IN-PLACE UPDATE of a managed screen: only what changed is touched
+      root = target.root;
+      console.log(`[Assembler] 🔄 Updating screen "${root.name}" (id: ${root.id}) in-place`);
+      configureRootFrame(root, payload, isTree, width, height);
+      ctx = await buildInto(root, payload, isTree);
+    }
+
+    const requestedKey = typeof screen.key === "string" && screen.key.trim() ? screen.key.trim() : "";
+    const screenKey = requestedKey || screenKeyOf(root) || await uniqueScreenKey(slugKey(screen.name || root.name), root);
+    registerScreen(root, screenKey);
+    root.name = screen.name || (target.root ? root.name : "Assembled Screen");
+    setFillColor(root, screen.bg || DEFAULT_SCREEN_BG, "background");
+    createdRoot = null;
+
+    // Bind raw colors of engine-created layers to library Variables / Paint Styles
+    let linkedColors = 0;
+    if (screen.linkColors !== false && payload.linkColors !== false) {
+      try {
+        await loadColorLibrary();
+        linkedColors = (await linkColors(root)).updated;
+      } catch (e) {
+        warn(`Liên kết màu thất bại: ${errorMessage(e)}`);
+      }
+    }
+
+    await focusNode(root);
 
     figma.ui.postMessage({
       type: "assemble-complete",
       success: true,
+      requestId,
       screenName: root.name,
-      totalInstances: totalInstances,
-      successCount: successCount,
-      fallbackCount: fallbackCount
+      screenId: root.id,
+      screenKey,
+      targetResolvedBy: target.via,
+      totalInstances: ctx.counts.success + ctx.counts.fallback,
+      successCount: ctx.counts.success,
+      fallbackCount: ctx.counts.fallback,
+      changes: ctx.stats,
+      linkedColors,
+      warnings: assemblyWarnings.slice()
     });
-
   } catch (error) {
+    for (const node of [staging, createdRoot]) {
+      if (!node) continue;
+      try {
+        node.remove();
+      } catch (e) { /* already detached */ }
+    }
     figma.ui.postMessage({
       type: "assemble-complete",
       success: false,
-      error: error.message
+      requestId,
+      action: payload && payload.action,
+      error: errorMessage(error),
+      warnings: assemblyWarnings.slice()
     });
   }
-}
-
-// Fallback helper when component key isn't in current file library
-function createFallbackComponent(item) {
-  const nameLower = (item.componentName || "").toLowerCase();
-
-  // 1. Special renderer: Chart Legend with 2x2 responsive grid and FILL height support
-  if (nameLower.includes("legend") && item.properties && Array.isArray(item.properties.items)) {
-    const legend = figma.createFrame();
-    legend.name = "Chart Legend";
-    const targetW = item.width || (item.sizing && item.sizing.width) || 350;
-    const targetH = item.height || (item.sizing && item.sizing.height) || 68;
-    legend.resize(targetW, targetH);
-    legend.layoutMode = "VERTICAL";
-    legend.itemSpacing = 8;
-    legend.primaryAxisAlignItems = "CENTER";
-    legend.counterAxisAlignItems = "CENTER";
-    legend.fills = [];
-
-    const items = item.properties.items;
-    for (let i = 0; i < items.length; i += 2) {
-      const row = figma.createFrame();
-      row.name = `Legend Row ${Math.floor(i / 2) + 1}`;
-      row.resize(targetW, 28);
-      row.layoutMode = "HORIZONTAL";
-      row.itemSpacing = 8;
-      row.fills = [];
-      row.counterAxisAlignItems = "CENTER";
-
-      for (let j = i; j < Math.min(i + 2, items.length); j++) {
-        const it = items[j];
-        const tag = figma.createFrame();
-        tag.name = it.label || "Tag";
-        tag.resize(165, 28);
-        tag.layoutMode = "HORIZONTAL";
-        tag.primaryAxisAlignItems = "SPACE_BETWEEN";
-        tag.counterAxisAlignItems = "CENTER";
-        tag.paddingLeft = 10;
-        tag.paddingRight = 10;
-        tag.paddingTop = 6;
-        tag.paddingBottom = 6;
-        tag.cornerRadius = 8;
-
-        applySmartFill(tag, "#F8FAFC", "background/subtle");
-        applySmartStroke(tag, "#E2E8F0", "border/subtle");
-        tag.strokeWeight = 1;
-
-        // Left container: Dot + Label
-        const leftSide = figma.createFrame();
-        leftSide.name = "Left";
-        leftSide.resize(100, 16);
-        leftSide.layoutMode = "HORIZONTAL";
-        leftSide.counterAxisAlignItems = "CENTER";
-        leftSide.itemSpacing = 6;
-        leftSide.fills = [];
-
-        const dot = figma.createEllipse();
-        dot.resize(8, 8);
-        dot.fills = [{ type: "SOLID", color: hexToRgb(it.color || "#004CFF") }];
-        leftSide.appendChild(dot);
-
-        const txt = figma.createText();
-        txt.fontName = { family: "Inter", style: "Medium" };
-        txt.fontSize = 11;
-        txt.characters = it.label;
-        applySmartFill(txt, "#334155", "label/secondary");
-        leftSide.appendChild(txt);
-
-        try { leftSide.layoutSizingHorizontal = "HUG"; } catch (e) {}
-        try { leftSide.layoutSizingVertical = "HUG"; } catch (e) {}
-
-        tag.appendChild(leftSide);
-
-        // Right side: Percentage Value (bold)
-        const valTxt = figma.createText();
-        valTxt.fontName = { family: "Inter", style: "Bold" };
-        valTxt.fontSize = 11;
-        valTxt.characters = it.value || "";
-        applySmartFill(valTxt, "#0F172A", "label/primary");
-        tag.appendChild(valTxt);
-
-        try { tag.layoutSizingVertical = "HUG"; } catch (e) {}
-
-        row.appendChild(tag);
-        try { tag.layoutSizingHorizontal = "FILL"; } catch (e) {}
-      }
-
-      legend.appendChild(row);
-      try { row.layoutSizingHorizontal = "FILL"; } catch (e) {}
-      try { row.layoutSizingVertical = "HUG"; } catch (e) {}
-    }
-
-    try { legend.layoutSizingVertical = "HUG"; } catch (e) {}
-    return legend;
-  }
-
-
-  // 2. Special renderer: Transaction Row with icon circle, merchant/date info, and amount/status
-  if (nameLower.includes("transaction")) {
-    const row = figma.createFrame();
-    row.name = item.properties?.merchant || "Transaction Row";
-    row.resize(item.width || 680, item.height || 50);
-    row.layoutMode = "HORIZONTAL";
-    row.primaryAxisAlignItems = "CENTER";
-    row.counterAxisAlignItems = "CENTER";
-    row.primaryAxisSizingMode = "FIXED";
-    row.counterAxisSizingMode = "FIXED";
-    row.paddingLeft = 10;
-    row.paddingRight = 14;
-    row.paddingTop = 6;
-    row.paddingBottom = 6;
-    row.cornerRadius = 8;
-    row.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
-
-    // Left container: Icon + info
-    const leftBox = figma.createFrame();
-    leftBox.name = "Left Info";
-    leftBox.layoutMode = "HORIZONTAL";
-    leftBox.counterAxisAlignItems = "CENTER";
-    leftBox.itemSpacing = 12;
-    leftBox.fills = [];
-
-    // Icon Circle
-    const iconCircle = figma.createFrame();
-    iconCircle.resize(36, 36);
-    iconCircle.cornerRadius = 18;
-    const bgCol = item.properties?.iconBg ? hexToRgb(item.properties.iconBg) : { r: 0.95, g: 0.96, b: 0.98 };
-    iconCircle.fills = [{ type: "SOLID", color: bgCol }];
-    iconCircle.layoutMode = "HORIZONTAL";
-    iconCircle.primaryAxisAlignItems = "CENTER";
-    iconCircle.counterAxisAlignItems = "CENTER";
-
-    const iconText = figma.createText();
-    iconText.fontName = { family: "Inter", style: "Medium" };
-    iconText.fontSize = 15;
-    iconText.characters = item.properties?.icon || "💳";
-    iconCircle.appendChild(iconText);
-    leftBox.appendChild(iconCircle);
-
-    // Title & Category Stack
-    const infoStack = figma.createFrame();
-    infoStack.name = "Details";
-    infoStack.layoutMode = "VERTICAL";
-    infoStack.itemSpacing = 2;
-    infoStack.fills = [];
-
-    const titleText = figma.createText();
-    titleText.fontName = { family: "Inter", style: "Bold" };
-    titleText.fontSize = 13;
-    titleText.characters = String(item.properties?.merchant || "Merchant");
-    titleText.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.10, b: 0.15 } }];
-    infoStack.appendChild(titleText);
-
-    const catText = figma.createText();
-    catText.fontName = { family: "Inter", style: "Regular" };
-    catText.fontSize = 11;
-    catText.characters = String(item.properties?.category || "");
-    catText.fills = [{ type: "SOLID", color: { r: 0.40, g: 0.45, b: 0.55 } }];
-    infoStack.appendChild(catText);
-
-    leftBox.appendChild(infoStack);
-    row.appendChild(leftBox);
-
-    // Spacer
-    const spacer = figma.createFrame();
-    spacer.name = "Spacer";
-    spacer.fills = [];
-    spacer.layoutGrow = 1;
-    row.appendChild(spacer);
-
-    // Right container: Amount + Status
-    const rightBox = figma.createFrame();
-    rightBox.name = "Right Amount";
-    rightBox.layoutMode = "VERTICAL";
-    rightBox.itemSpacing = 2;
-    rightBox.counterAxisAlignItems = "MAX";
-    rightBox.fills = [];
-
-    const amtText = figma.createText();
-    amtText.fontName = { family: "Inter", style: "Bold" };
-    amtText.fontSize = 13;
-    amtText.textAlignHorizontal = "RIGHT";
-    amtText.characters = String(item.properties?.amount || "$0.00");
-    const isPos = String(item.properties?.amount || "").includes("+");
-    if (isPos) {
-      amtText.fills = [{ type: "SOLID", color: { r: 0.09, g: 0.64, b: 0.29 } }]; // Green
-    } else {
-      amtText.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.10, b: 0.15 } }];
-    }
-    rightBox.appendChild(amtText);
-
-    const stText = figma.createText();
-    stText.fontName = { family: "Inter", style: "Regular" };
-    stText.fontSize = 11;
-    stText.textAlignHorizontal = "RIGHT";
-    stText.characters = String(item.properties?.status || "Thành công");
-    stText.fills = [{ type: "SOLID", color: { r: 0.55, g: 0.60, b: 0.70 } }];
-    rightBox.appendChild(stText);
-
-    row.appendChild(rightBox);
-    return row;
-  }
-
-  // 3. Special renderer: Sidebar with Brand Logo, Navigation Groups, and Profile Footer
-  if (nameLower.includes("sidebar")) {
-    const sb = figma.createFrame();
-    sb.name = "Sidebar";
-    sb.resize(item.width || 240, item.height || 960);
-    sb.layoutMode = "VERTICAL";
-    sb.primaryAxisSizingMode = "FIXED";
-    sb.counterAxisSizingMode = "FIXED";
-    sb.paddingLeft = 16;
-    sb.paddingRight = 16;
-    sb.paddingTop = 20;
-    sb.paddingBottom = 20;
-    sb.itemSpacing = 16;
-    sb.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
-    sb.strokes = [{ type: "SOLID", color: { r: 0.90, g: 0.92, b: 0.95 } }];
-    sb.strokeWeight = 1;
-
-    // Header (Brand)
-    const header = figma.createFrame();
-    header.name = "Brand Header";
-    header.resize(208, 36);
-    header.layoutMode = "HORIZONTAL";
-    header.counterAxisAlignItems = "CENTER";
-    header.itemSpacing = 10;
-    header.fills = [];
-
-    const brandIcon = figma.createFrame();
-    brandIcon.resize(32, 32);
-    brandIcon.cornerRadius = 8;
-    brandIcon.fills = [{ type: "SOLID", color: { r: 0, g: 0.30, b: 1 } }];
-    brandIcon.layoutMode = "HORIZONTAL";
-    brandIcon.primaryAxisAlignItems = "CENTER";
-    brandIcon.counterAxisAlignItems = "CENTER";
-    const brandLetter = figma.createText();
-    brandLetter.fontName = { family: "Inter", style: "Bold" };
-    brandLetter.fontSize = 16;
-    brandLetter.characters = "V";
-    brandLetter.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
-    brandIcon.appendChild(brandLetter);
-    header.appendChild(brandIcon);
-
-    const brandInfo = figma.createFrame();
-    brandInfo.layoutMode = "VERTICAL";
-    brandInfo.itemSpacing = 1;
-    brandInfo.fills = [];
-
-    const brandName = figma.createText();
-    brandName.fontName = { family: "Inter", style: "Bold" };
-    brandName.fontSize = 15;
-    brandName.characters = item.properties?.BrandName || "VOIT Finance";
-    brandName.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.10, b: 0.15 } }];
-    brandInfo.appendChild(brandName);
-
-    const brandSub = figma.createText();
-    brandSub.fontName = { family: "Inter", style: "Medium" };
-    brandSub.fontSize = 11;
-    brandSub.characters = item.properties?.Tagline || "Tài chính số";
-    brandSub.fills = [{ type: "SOLID", color: { r: 0.50, g: 0.55, b: 0.65 } }];
-    brandInfo.appendChild(brandSub);
-    header.appendChild(brandInfo);
-
-    sb.appendChild(header);
-
-    // Separator
-    const sep1 = figma.createFrame();
-    sep1.resize(208, 1);
-    sep1.fills = [{ type: "SOLID", color: { r: 0.92, g: 0.94, b: 0.96 } }];
-    sb.appendChild(sep1);
-
-    // Section 1: MENU CHÍNH
-    const sec1Label = figma.createText();
-    sec1Label.fontName = { family: "Inter", style: "Bold" };
-    sec1Label.fontSize = 10;
-    sec1Label.characters = "MENU CHÍNH";
-    sec1Label.fills = [{ type: "SOLID", color: { r: 0.60, g: 0.65, b: 0.75 } }];
-    sb.appendChild(sec1Label);
-
-    const menuItems = [
-      { icon: "📊", label: "Tổng quan", active: true },
-      { icon: "💳", label: "Giao dịch", active: false },
-      { icon: "📈", label: "Danh mục đầu tư", active: false },
-      { icon: "📑", label: "Báo cáo tài chính", active: false },
-      { icon: "👛", label: "Ví & Thẻ", active: false }
-    ];
-
-    for (const m of menuItems) {
-      const itemFrame = figma.createFrame();
-      itemFrame.name = m.label;
-      itemFrame.resize(208, 34);
-      itemFrame.layoutMode = "HORIZONTAL";
-      itemFrame.counterAxisAlignItems = "CENTER";
-      itemFrame.paddingLeft = 12;
-      itemFrame.paddingRight = 12;
-      itemFrame.paddingTop = 8;
-      itemFrame.paddingBottom = 8;
-      itemFrame.itemSpacing = 10;
-      itemFrame.cornerRadius = 8;
-
-      if (m.active) {
-        itemFrame.fills = [{ type: "SOLID", color: { r: 0.93, g: 0.96, b: 1 } }];
-      } else {
-        itemFrame.fills = [];
-      }
-
-      const mIcon = figma.createText();
-      mIcon.fontName = { family: "Inter", style: "Regular" };
-      mIcon.fontSize = 14;
-      mIcon.characters = m.icon;
-      itemFrame.appendChild(mIcon);
-
-      const mText = figma.createText();
-      mText.fontName = { family: "Inter", style: m.active ? "Bold" : "Medium" };
-      mText.fontSize = 13;
-      mText.characters = m.label;
-      mText.fills = [{ type: "SOLID", color: m.active ? { r: 0, g: 0.30, b: 1 } : { r: 0.25, g: 0.30, b: 0.40 } }];
-      itemFrame.appendChild(mText);
-
-      sb.appendChild(itemFrame);
-    }
-
-    // Section 2: HỆ THỐNG
-    const sec2Label = figma.createText();
-    sec2Label.fontName = { family: "Inter", style: "Bold" };
-    sec2Label.fontSize = 10;
-    sec2Label.characters = "HỆ THỐNG";
-    sec2Label.fills = [{ type: "SOLID", color: { r: 0.60, g: 0.65, b: 0.75 } }];
-    sb.appendChild(sec2Label);
-
-    const sysItems = [
-      { icon: "⚙️", label: "Cài đặt" },
-      { icon: "🛡️", label: "Bảo mật & 2FA" },
-      { icon: "❓", label: "Trung tâm hỗ trợ" }
-    ];
-
-    for (const s of sysItems) {
-      const sFrame = figma.createFrame();
-      sFrame.name = s.label;
-      sFrame.resize(208, 34);
-      sFrame.layoutMode = "HORIZONTAL";
-      sFrame.counterAxisAlignItems = "CENTER";
-      sFrame.paddingLeft = 12;
-      sFrame.paddingRight = 12;
-      sFrame.paddingTop = 8;
-      sFrame.paddingBottom = 8;
-      sFrame.itemSpacing = 10;
-      sFrame.cornerRadius = 8;
-      sFrame.fills = [];
-
-      const sIcon = figma.createText();
-      sIcon.fontName = { family: "Inter", style: "Regular" };
-      sIcon.fontSize = 14;
-      sIcon.characters = s.icon;
-      sFrame.appendChild(sIcon);
-
-      const sText = figma.createText();
-      sText.fontName = { family: "Inter", style: "Medium" };
-      sText.fontSize = 13;
-      sText.characters = s.label;
-      sText.fills = [{ type: "SOLID", color: { r: 0.30, g: 0.35, b: 0.45 } }];
-      sFrame.appendChild(sText);
-
-      sb.appendChild(sFrame);
-    }
-
-    // Spacer
-    const sbSpacer = figma.createFrame();
-    sbSpacer.name = "Flex Spacer";
-    sbSpacer.fills = [];
-    sbSpacer.layoutGrow = 1;
-    sb.appendChild(sbSpacer);
-
-    // Profile Footer Card
-    const profile = figma.createFrame();
-    profile.name = "User Profile";
-    profile.resize(208, 48);
-    profile.layoutMode = "HORIZONTAL";
-    profile.counterAxisAlignItems = "CENTER";
-    profile.itemSpacing = 10;
-    profile.paddingTop = 8;
-    profile.paddingBottom = 8;
-    profile.paddingLeft = 10;
-    profile.paddingRight = 10;
-    profile.cornerRadius = 10;
-    profile.fills = [{ type: "SOLID", color: { r: 0.97, g: 0.98, b: 0.99 } }];
-
-    const userAv = figma.createFrame();
-    userAv.resize(34, 34);
-    userAv.cornerRadius = 17;
-    userAv.fills = [{ type: "SOLID", color: { r: 0, g: 0.30, b: 1 } }];
-    userAv.layoutMode = "HORIZONTAL";
-    userAv.primaryAxisAlignItems = "CENTER";
-    userAv.counterAxisAlignItems = "CENTER";
-
-    const avInitial = figma.createText();
-    avInitial.fontName = { family: "Inter", style: "Bold" };
-    avInitial.fontSize = 12;
-    avInitial.characters = "VN";
-    avInitial.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
-    userAv.appendChild(avInitial);
-    profile.appendChild(userAv);
-
-    const userDetails = figma.createFrame();
-    userDetails.layoutMode = "VERTICAL";
-    userDetails.itemSpacing = 1;
-    userDetails.fills = [];
-
-    const uName = figma.createText();
-    uName.fontName = { family: "Inter", style: "Bold" };
-    uName.fontSize = 12;
-    uName.characters = item.properties?.UserName || "Vương Nguyễn";
-    uName.fills = [{ type: "SOLID", color: { r: 0.08, g: 0.10, b: 0.15 } }];
-    userDetails.appendChild(uName);
-
-    const uRole = figma.createText();
-    uRole.fontName = { family: "Inter", style: "Regular" };
-    uRole.fontSize = 10;
-    uRole.characters = item.properties?.UserRole || "VIP Investor";
-    uRole.fills = [{ type: "SOLID", color: { r: 0.40, g: 0.45, b: 0.55 } }];
-    userDetails.appendChild(uRole);
-
-    profile.appendChild(userDetails);
-    sb.appendChild(profile);
-
-    return sb;
-  }
-
-  // 4. Special renderer: Custom / Action Button with zero truncation
-  if (nameLower.includes("button") || nameLower.includes("action")) {
-    const btn = figma.createFrame();
-    btn.name = item.properties?.label || item.componentName || "Button";
-    btn.resize(item.width || 140, item.height || 40);
-    btn.layoutMode = "HORIZONTAL";
-    btn.primaryAxisAlignItems = "CENTER";
-    btn.counterAxisAlignItems = "CENTER";
-    btn.primaryAxisSizingMode = "FIXED";
-    btn.counterAxisSizingMode = "FIXED";
-    btn.cornerRadius = item.properties?.cornerRadius !== undefined ? item.properties.cornerRadius : 10;
-
-    const isPrimary = item.properties?.variant !== "secondary" && item.properties?.variant !== "outline";
-    if (isPrimary) {
-      const bgColor = item.properties?.bg ? hexToRgb(item.properties.bg) : { r: 0.06, g: 0.09, b: 0.16 };
-      btn.fills = [{ type: "SOLID", color: bgColor }];
-    } else {
-      btn.fills = [{ type: "SOLID", color: { r: 0.94, g: 0.95, b: 0.97 } }];
-      btn.strokes = [{ type: "SOLID", color: { r: 0.88, g: 0.90, b: 0.94 } }];
-      btn.strokeWeight = 1;
-    }
-
-    const btnText = figma.createText();
-    btnText.fontName = { family: "Inter", style: "Medium" };
-    btnText.fontSize = 13;
-    btnText.characters = String(item.properties?.label || item.properties?.["↳ Text"] || "Button");
-    btnText.fills = [{ type: "SOLID", color: isPrimary ? { r: 1, g: 1, b: 1 } : { r: 0.10, g: 0.13, b: 0.20 } }];
-    btn.appendChild(btnText);
-
-    return btn;
-  }
-
-  const card = figma.createFrame();
-  const isStat = nameLower.includes("stat") || (item.properties && item.properties.Value);
-  const isContainer = nameLower.includes("container") || nameLower.includes("card");
-
-  card.name = `${item.componentName || "Component"}`;
-  card.layoutMode = "VERTICAL";
-  card.itemSpacing = isStat ? 8 : 8;
-  card.paddingLeft = 18;
-  card.paddingRight = 18;
-  card.paddingTop = 16;
-  card.paddingBottom = 16;
-  card.cornerRadius = 14;
-  try { card.layoutSizingVertical = "HUG"; } catch (e) {}
-  card.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
-  card.strokes = [{ type: "SOLID", color: { r: 0.90, g: 0.92, b: 0.95 } }];
-  card.strokeWeight = 1;
-
-  if (isStat && item.properties) {
-    // 1. Label / Title
-    const label = figma.createText();
-    label.fontName = { family: "Inter", style: "Medium" };
-    label.fontSize = 12;
-    const titleVal = item.properties.Title || item.properties.title || item.properties.Label || item.properties.label || item.componentName || "Metric";
-    label.characters = String(titleVal);
-    applySmartFill(label, { r: 0.40, g: 0.45, b: 0.55 }, "text/muted");
-    card.appendChild(label);
-
-    // 2. Large Value
-    const valRaw = item.properties.Value !== undefined ? item.properties.Value : (item.properties.value !== undefined ? item.properties.value : "--");
-    const valText = String(valRaw);
-    const valueNode = figma.createText();
-    valueNode.fontName = { family: "Inter", style: "Bold" };
-    valueNode.fontSize = 24;
-    valueNode.characters = valText;
-    applySmartFill(valueNode, { r: 0.08, g: 0.10, b: 0.15 }, "text/primary");
-    card.appendChild(valueNode);
-
-    // 3. Subtitle / Trend
-    const subVal = item.properties.Subtitle || item.properties.subtitle || item.properties.trendText || item.properties.trend;
-    if (subVal) {
-      const sub = figma.createText();
-      sub.fontName = { family: "Inter", style: "Medium" };
-      sub.fontSize = 11;
-      const subStr = String(subVal);
-      sub.characters = subStr;
-      const isPositive = subStr.includes("+");
-      const isNegative = subStr.includes("-");
-      if (isPositive) {
-        applySmartFill(sub, { r: 0.05, g: 0.65, b: 0.35 }, "success");
-      } else if (isNegative) {
-        applySmartFill(sub, { r: 0.85, g: 0.20, b: 0.20 }, "error");
-      } else {
-        applySmartFill(sub, { r: 0.45, g: 0.50, b: 0.60 }, "text/muted");
-      }
-      card.appendChild(sub);
-    }
-  } else {
-    // General Container Card
-    const title = figma.createText();
-    title.fontName = { family: "Inter", style: "Bold" };
-    title.fontSize = 14;
-    title.characters = item.properties && item.properties.Title ? String(item.properties.Title) : (item.componentName || "Card");
-    applySmartFill(title, "#141A26", "text");
-    card.appendChild(title);
-
-    if (item.properties && item.properties.Subtitle) {
-      const sub = figma.createText();
-      sub.fontName = { family: "Inter", style: "Regular" };
-      sub.fontSize = 11;
-      sub.characters = String(item.properties.Subtitle);
-      applySmartFill(sub, "#66738C", "muted");
-      card.appendChild(sub);
-    }
-  }
-
-  return card;
-}
-
-// ----------------------------------------------------------------------------
-// Color Linking Utility: Link raw fills & strokes to library Variables / PaintStyles
-// ----------------------------------------------------------------------------
-async function handleLinkColors(options = {}) {
-  initColorLibraryCache();
-  const targetNodeId = options.nodeId;
-  let targetNode = null;
-  if (targetNodeId) {
-    targetNode = await getNodeByIdSafe(targetNodeId);
-  }
-  if (!targetNode && figma.currentPage.selection.length > 0) {
-    targetNode = figma.currentPage.selection[0];
-  }
-  if (!targetNode) {
-    figma.ui.postMessage({ type: "link-colors-complete", success: false, error: "Vui lòng chọn một frame màn hình để chuẩn hóa màu." });
-    return;
-  }
-
-  let updatedCount = 0;
-
-  function isIllustrationOrIcon(node) {
-    if (node.type === "VECTOR" || node.type === "BOOLEAN_OPERATION" || node.type === "STAR" || node.type === "ELLIPSE" || node.type === "LINE") {
-      return true;
-    }
-    const nameLower = (node.name || "").toLowerCase();
-    if (nameLower.includes("illustration") || nameLower.includes("pie chart dot") || nameLower.includes("chart dot")) {
-      return true;
-    }
-    return false;
-  }
-
-  function traverse(node) {
-    const isIllustration = isIllustrationOrIcon(node);
-
-    // 1. Process Fills
-    if ("fills" in node && Array.isArray(node.fills) && !isIllustration) {
-      let changed = false;
-      const newFills = node.fills.map(fill => {
-        if (fill.type === "SOLID" && !node.fillStyleId) {
-          if (fill.boundVariables && fill.boundVariables.color) {
-            return fill;
-          }
-          const hint = node.type === "TEXT" ? "text" : (node.name || "");
-          const match = findMatchingLibraryColor(fill.color, hint);
-          if (match) {
-            if (match.type === "variable") {
-              try {
-                const bound = figma.variables.setBoundVariableForPaint(fill, "color", match.variable);
-                updatedCount++;
-                changed = true;
-                return bound;
-              } catch (e) {}
-            } else if (match.type === "paintStyle") {
-              node.fillStyleId = match.style.id;
-              updatedCount++;
-            }
-          }
-        }
-        return fill;
-      });
-      if (changed) {
-        node.fills = newFills;
-      }
-    }
-
-    // 2. Process Strokes
-    if ("strokes" in node && Array.isArray(node.strokes) && !isIllustration) {
-      let changed = false;
-      const newStrokes = node.strokes.map(stroke => {
-        if (stroke.type === "SOLID" && !node.strokeStyleId) {
-          if (stroke.boundVariables && stroke.boundVariables.color) {
-            return stroke;
-          }
-          const match = findMatchingLibraryColor(stroke.color, "border");
-          if (match) {
-            if (match.type === "variable") {
-              try {
-                const bound = figma.variables.setBoundVariableForPaint(stroke, "color", match.variable);
-                updatedCount++;
-                changed = true;
-                return bound;
-              } catch (e) {}
-            } else if (match.type === "paintStyle") {
-              node.strokeStyleId = match.style.id;
-              updatedCount++;
-            }
-          }
-        }
-        return stroke;
-      });
-      if (changed) {
-        node.strokes = newStrokes;
-      }
-    }
-
-    if ("children" in node) {
-      for (const child of node.children) {
-        traverse(child);
-      }
-    }
-  }
-
-  traverse(targetNode);
-  figma.ui.postMessage({
-    type: "link-colors-complete",
-    success: true,
-    updatedCount,
-    nodeName: targetNode.name
-  });
 }
 
 // ----------------------------------------------------------------------------
 // Message Dispatcher
 // ----------------------------------------------------------------------------
 figma.ui.onmessage = async (msg) => {
+  if (!msg || typeof msg !== "object") return;
   if (msg.type === "scan-ui-kit") {
-    await handleScanUiKit(msg.options || {});
+    try {
+      await handleScanUiKit(msg.options || {});
+    } catch (e) {
+      figma.ui.postMessage({ type: "scan-failed", error: errorMessage(e) });
+    }
   } else if (msg.type === "assemble-layout") {
     await handleAssembleLayout(msg.payload);
   } else if (msg.type === "link-colors") {
