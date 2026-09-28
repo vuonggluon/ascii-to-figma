@@ -67,6 +67,7 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 
 | Command | Returns |
 | --- | --- |
+| `scan [--scope all\|page\|selection]` | `{ok, components, pages, file, warnings}` — scans the file open in the plugin into `./ui-kit-registry.json`; run it first |
 | `search <words> [--limit N] [--icons]` | registry lines of matching components |
 | `push <file.ascii\|file.json\|-> [--overrides JSON\|file] [--key k] [--name n] [--no-wait]` | `{ok, screen, changes, components, placeholders, warnings}` |
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
@@ -76,4 +77,4 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |
 
-`-r <registry.json>` selects the registry (default `./ui-kit-registry.json`). `jsonOnly` lists what the ASCII view leaves out.
+`-r <registry.json>` selects the registry (default `./ui-kit-registry.json`; `search`, `compile` and ASCII `push` fail without one). `jsonOnly` lists what the ASCII view leaves out.

@@ -325,9 +325,11 @@
     }
 
     // The registry file is written by the bridge: say so when it is not, instead of failing silently
-    function saveRegistryToBridge(registry, count, warnings) {
+    // requestId: the scan was asked for by the agent (a2f scan), which waits for this upload
+    function saveRegistryToBridge(registry, count, warnings, requestId) {
       const notSaved = `⚠️ Đã quét ${count} components nhưng CHƯA cập nhật ui-kit-registry.json`;
-      fetch(`${BRIDGE_URL}/registry`, {
+      const query = requestId ? `?requestId=${encodeURIComponent(requestId)}` : '';
+      fetch(`${BRIDGE_URL}/registry${query}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(registry)
@@ -358,9 +360,15 @@
         document.getElementById('statPages').innerText = (msg.pagesCount || 1) + " trang";
         showBanner(`✅ Đã quét xong ${msg.count} components — đang lưu vào registry qua Live Bridge...`, true);
         showWarnings(msg.warnings);
-        saveRegistryToBridge(msg.registry, msg.count, msg.warnings);
+        saveRegistryToBridge(msg.registry, msg.count, msg.warnings, msg.requestId);
       } else if (msg.type === 'scan-failed') {
         showBanner('❌ Lỗi quét UI Kit: ' + msg.error, false);
+        // The agent waiting on a2f scan gets the error instead of a timeout
+        fetch(`${BRIDGE_URL}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: 'scan-failed', action: 'scan', success: false, requestId: msg.requestId, error: msg.error })
+        }).catch(() => {});
       } else if (msg.type === 'assemble-progress') {
         if (msg.message) showBanner(`⏳ ${msg.message}`, true);
         else showBanner(`⚡ Lắp ráp ${msg.current}/${msg.total}: ${msg.componentName}...`, true);

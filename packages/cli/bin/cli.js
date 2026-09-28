@@ -20,6 +20,8 @@ import {
   readScreen,
   snapshotScreen,
   listTexts,
+  scanUiKit,
+  DEFAULT_REGISTRY_FILE,
   listScreens,
   deleteScreen,
   searchComponents
@@ -33,6 +35,7 @@ function printHelp() {
   console.log(`ascii-to-figma — ASCII wireframe → Figma (UI Kit components)
 
 Figma (cần \`npm run bridge\` + plugin đang mở):
+  scan [--scope all|page|selection]   Quét UI Kit của file đang mở → ./ui-kit-registry.json (làm đầu tiên)
   push <file.ascii|file.json|->   Dựng/cập nhật màn hình. ASCII được biên dịch trước (--overrides, -r)
   update <screen> <nodeKey> [prop=giá trị ...] [text.<layer>=chữ ...] [--text T] [--patch JSON]   Sửa vài node theo key
   update <screen> --set '[{"key":"...", ...}]'
@@ -57,7 +60,7 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit', '--scale': 'scale'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
@@ -117,12 +120,18 @@ function parseJsonArg(value, label) {
   return parseJson(/^\s*[\[{]/.test(value) ? value : readInput(value, label), label);
 }
 
-function registryOrEmpty() {
+const NO_REGISTRY = `Chưa có ${DEFAULT_REGISTRY_FILE} trong ${process.cwd()} — quét UI Kit trước: \`a2f scan\` (cần \`npm run bridge\` + plugin đang mở trong file Figma), hoặc chỉ định -r <registry.json>`;
+
+// Tags only resolve to real components through the registry: without one, every component would be a placeholder
+function requireRegistry() {
+  let loaded;
   try {
-    return loadRegistry(flags.registry).registry;
+    loaded = loadRegistry(flags.registry);
   } catch (e) {
     fail(e.message);
   }
+  if (!loaded.file) fail(NO_REGISTRY);
+  return loaded.registry;
 }
 
 const bridgeOptions = () => ({ timeoutSec: flags.timeout || 60 });
@@ -187,7 +196,7 @@ async function runPush() {
 
   reportRender(await pushAscii(text, {
     ...options,
-    registry: registryOrEmpty(),
+    registry: requireRegistry(),
     name: flags.name,
     key: flags.key,
     schema: flags.schema,
@@ -247,6 +256,11 @@ async function runSnapshot() {
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
+async function runScan() {
+  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300 });
+  report(result, result.ok ? [`OK ${result.components} component (${result.pages ?? '?'} trang) → ${result.file}`] : []);
+}
+
 async function runTexts() {
   const [screen, nodeKey] = flags._;
   if (!screen || !nodeKey) fail('Thiếu tham số: texts <screen> <nodeKey>');
@@ -274,14 +288,14 @@ async function runScreens() {
 function runSearch() {
   const query = flags._.join(' ');
   if (!query) fail('Thiếu từ khoá: search <từ khoá>');
-  const result = searchComponents(registryOrEmpty(), query, { limit: flags.limit || 10, includeIcons: flags.icons });
+  const result = searchComponents(requireRegistry(), query, { limit: flags.limit || 10, includeIcons: flags.icons });
   report(result, result.results.length ? result.results : ['(không có component phù hợp)']);
 }
 
 function runCompile() {
   const file = flags._[0];
   const compiled = compileAscii(readInput(file, 'tệp ASCII'), {
-    registry: registryOrEmpty(),
+    registry: requireRegistry(),
     overrides: parseJsonArg(flags.overrides, '--overrides'),
     name: flags.name,
     key: flags.key,
@@ -353,6 +367,7 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'pull') await guard(runPull);
   else if (command === 'snapshot') await guard(runSnapshot);
   else if (command === 'texts') await guard(runTexts);
+  else if (command === 'scan') await guard(runScan);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
   else if (command === 'compile') runCompile();

@@ -301,6 +301,16 @@ export class BridgeServer {
     fs.renameSync(tmpPath, this.registryPath);
     const count = Object.keys(registry.components).length;
     this.log(`💾 Updated ${this.registryPath} with ${count} components`);
+
+    // A scan the agent asked for (POST /scan) is answered here; unknown ids are ignored
+    const requestId = new URL(req.url, "http://bridge").searchParams.get("requestId");
+    if (requestId && this.results.has(requestId)) {
+      const metadata = registry.metadata || {};
+      this.updateResult(requestId, {
+        status: "done",
+        result: { success: true, action: "scan", count, path: this.registryPath, pages: metadata.totalPagesScanned, warnings: Array.isArray(metadata.warnings) ? metadata.warnings : [] }
+      });
+    }
     this.send(res, 200, { success: true, count, path: this.registryPath });
   }
 
@@ -350,9 +360,15 @@ export class BridgeServer {
   async scan(req, res) {
     const options = await this.readJson(req, 64 * 1024, { allowEmpty: true });
     const scope = ["all", "page", "selection"].includes(options.scope) ? options.scope : "all";
-    this.broadcast("scan-ui-kit", { scope });
+    // Scanning reads the file open in Figma: without a plugin there is nothing to queue it for
+    if (this.clients.size === 0) {
+      throw new HttpError(409, "Chưa có plugin nào kết nối — mở plugin ASCII to Figma trong file Figma cần quét");
+    }
+    const requestId = crypto.randomUUID();
+    this.updateResult(requestId, { status: "dispatched", action: "scan" });
+    this.broadcast("scan-ui-kit", { scope, requestId });
     this.log(`🔍 Dispatched scan-ui-kit (${scope}) to ${this.clients.size} Figma plugin(s)!`);
-    this.send(res, 200, { success: true, dispatched: this.clients.size });
+    this.send(res, 200, { success: true, requestId, dispatched: this.clients.size });
   }
 
   readRegistry(res) {

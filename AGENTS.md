@@ -12,6 +12,7 @@ You design screens with the user as ASCII wireframes, then render them in Figma 
 - Never copy `targetNodeId` from examples.
 
 ## Workflow
+0. No `ui-kit-registry.json` yet (new machine / new Figma file)? `a2f scan --json` with the plugin open in that file.
 1. `a2f search <words> --json` → pick components.
 2. Draw the ASCII wireframe, show it, get approval.
 3. Save it as `<screen>.ascii` → `a2f push <screen>.ascii --json [--overrides '{"<key>":{...}}']`.

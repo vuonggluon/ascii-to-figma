@@ -143,6 +143,15 @@ async function attachPlugin() {
           const result = await plugin.assemble(JSON.parse(event[2]));
           await post("/status", result, { Origin: "null" });
         }
+        if (event && event[1] === "scan-ui-kit") {
+          const options = JSON.parse(event[2]);
+          const message = await plugin.send({ type: "scan-ui-kit", options });
+          if (message.type === "ui-kit-scanned") {
+            await post(`/registry?requestId=${encodeURIComponent(message.requestId)}`, message.registry, { Origin: "null" });
+          } else {
+            await post("/status", { type: "scan-failed", action: "scan", success: false, requestId: message.requestId, error: message.error }, { Origin: "null" });
+          }
+        }
       }
     }
   })().catch(() => {});
@@ -177,6 +186,27 @@ test("client → bridge → plugin → client: push, list-screens and read-scree
   await detach();
 });
 
+test("scan needs a connected plugin; the agent gets the saved registry or the plugin's error", async () => {
+  const noPlugin = await post("/scan", { scope: "all" }, { Authorization: `Bearer ${TOKEN}` });
+  assert.equal(noPlugin.status, 409);
+
+  const { mock, detach } = await attachPlugin();
+  const kit = mock.addPage("Kit");
+  mock.addComponent(kit, { name: "Chip", texts: [{ name: "Label", characters: "Chip" }] });
+  const started = await (await post("/scan", { scope: "all" }, { Authorization: `Bearer ${TOKEN}` })).json();
+  assert.equal(started.success, true);
+  const outcome = await waitForRenderResult(started.requestId, { token: TOKEN, port: bridge.port, timeoutSec: 5 });
+  assert.equal(outcome.status, "done");
+  assert.equal(outcome.result.count, 1);
+  assert.equal(outcome.result.path, bridge.registryPath);
+  assert.deepEqual(JSON.parse(fs.readFileSync(bridge.registryPath, "utf8")).components.Chip.texts, { Label: "Chip" });
+
+  // Registry uploads for ids the bridge never issued do not touch any result
+  await post("/registry?requestId=forged", { metadata: {}, components: {} }, { Origin: "null" });
+  assert.equal(bridge.results.has("forged"), false);
+  await detach();
+});
+
 test("CLI --json: push ASCII with overrides, update by key, pull with keys, screens", async () => {
   const { mock, detach } = await attachPlugin();
   const cli = new URL("../../cli/bin/cli.js", import.meta.url).pathname;
@@ -195,6 +225,17 @@ test("CLI --json: push ASCII with overrides, update by key, pull with keys, scre
 | [Card#o1: Title: Đơn 1001]            |
 | [Button#save: Lưu]                    |
 +---------------------------------------+`);
+  fs.rmSync(path.join(tmpDir, "ui-kit-registry.json"), { force: true });
+  const noRegistry = await run("push", "orders.ascii");
+  assert.equal(noRegistry.code, 1);
+  assert.match(noRegistry.json.error, /Chưa có ui-kit-registry\.json .*a2f scan/);
+  assert.match((await run("search", "button")).json.error, /a2f scan/);
+
+  const scanned = await run("scan");
+  assert.equal(scanned.code, 0, JSON.stringify(scanned.json));
+  assert.equal(scanned.json.components, 0);
+  assert.deepEqual(scanned.json.warnings, ["Không có component nào — kiểm tra plugin đang mở đúng file UI Kit (hoặc chọn scope khác)"]);
+
   const pushed = await run("push", "orders.ascii", "--overrides", JSON.stringify({ o1: { sizing: { horizontal: "FILL" } } }));
   assert.equal(pushed.code, 0, JSON.stringify(pushed.json));
   assert.equal(pushed.json.screen, "orders");

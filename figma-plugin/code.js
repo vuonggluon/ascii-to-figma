@@ -733,11 +733,13 @@ async function handleScanUiKit(options) {
   registry.metadata.duplicateNames = duplicateNames;
   registry.metadata.skippedPrivate = skippedPrivate;
   if (duplicateNames > 0) warn(`${duplicateNames} component trùng tên — registry giữ bản đầu tiên, bản còn lại nằm trong "duplicates" (dùng nodeId)`);
+  if (assemblyWarnings.length > 0) registry.metadata.warnings = assemblyWarnings.slice();
 
   if (scanAll) componentIndex = buildComponentIndex(indexEntries);
 
   figma.ui.postMessage({
     type: "ui-kit-scanned",
+    requestId: options.requestId,
     count: Object.keys(registry.components).length,
     pagesCount: pagesToScan.length,
     registry,
@@ -2725,7 +2727,7 @@ figma.ui.onmessage = async (msg) => {
     try {
       await handleScanUiKit(msg.options || {});
     } catch (e) {
-      figma.ui.postMessage({ type: "scan-failed", error: errorMessage(e) });
+      figma.ui.postMessage({ type: "scan-failed", requestId: (msg.options || {}).requestId, error: errorMessage(e) });
     }
   } else if (msg.type === "assemble-layout") {
     await handleAssembleLayout(msg.payload);

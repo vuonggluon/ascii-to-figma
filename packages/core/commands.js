@@ -18,7 +18,7 @@ import { renderAscii } from "./ascii-renderer.js";
 import { validateLayout } from "./validator.js";
 import { assignKeys } from "./keys.js";
 import { searchRegistry, describeEntry } from "./registry-tools.js";
-import { pushLayoutToBridge, runOnFigma } from "./bridge-client.js";
+import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken } from "./bridge-client.js";
 
 export const DEFAULT_REGISTRY_FILE = "ui-kit-registry.json";
 
@@ -211,6 +211,49 @@ export async function readScreen(target, options = {}) {
     if (rendered.warnings.length) answer.jsonOnly = rendered.warnings;
   }
   if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
+const SCAN_SCOPES = ["all", "page", "selection"];
+
+function samePath(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
+// Scans the UI Kit in the Figma file open in the plugin; the bridge writes ui-kit-registry.json
+export async function scanUiKit({ scope = "all", timeoutSec = 300, ...options } = {}) {
+  if (!SCAN_SCOPES.includes(scope)) return { ok: false, error: `scope phải là ${SCAN_SCOPES.join(" | ")}` };
+  const token = options.token ?? readBridgeToken();
+  if (!token) throw new Error("Chưa có bridge token. Hãy chạy `npm run bridge` trước (token được lưu vào .bridge-token).");
+
+  let response;
+  try {
+    response = await requestScan(scope, { ...options, token });
+  } catch (err) {
+    throw new Error(`Không kết nối được Live Bridge (${err.cause?.code || err.message}). Hãy chạy \`npm run bridge\`.`);
+  }
+  if (!response.success) return { ok: false, error: response.error || `Bridge từ chối (${response.httpStatus})` };
+
+  const outcome = await waitForRenderResult(response.requestId, { ...options, token, timeoutSec });
+  if (outcome.status === "timeout") {
+    return { ok: false, error: `Chưa quét xong sau ${timeoutSec}s — xem banner trên plugin; file lớn thì tăng --timeout` };
+  }
+  if (outcome.status !== "done") return { ok: false, error: `Không lấy được kết quả quét: ${outcome.error || outcome.status}` };
+  const result = outcome.result || {};
+  if (result.success === false) return { ok: false, error: `Plugin báo lỗi khi quét: ${result.error}` };
+
+  const warnings = [...(result.warnings || [])];
+  if (response.dispatched > 1) warnings.push(`${response.dispatched} plugin đang mở cùng lúc — mỗi plugin quét file của nó và ghi đè registry; chỉ mở plugin trong file UI Kit rồi quét lại`);
+  if (result.count === 0) warnings.push("Không có component nào — kiểm tra plugin đang mở đúng file UI Kit (hoặc chọn scope khác)");
+  if (result.path && !samePath(result.path, DEFAULT_REGISTRY_FILE)) {
+    warnings.push(`Bridge lưu registry ở ${result.path} — chạy CLI trong thư mục đó hoặc thêm -r ${result.path}`);
+  }
+  const answer = { ok: true, components: result.count, pages: result.pages, file: result.path };
+  if (warnings.length) answer.warnings = warnings;
   return answer;
 }
 

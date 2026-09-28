@@ -50,6 +50,13 @@ export async function pushLayoutToBridge(layout, options = {}) {
   return { httpStatus: status, ...data };
 }
 
+// Asks the plugin to scan the open Figma file; the registry it saves answers requestId
+export async function requestScan(scope, options = {}) {
+  const token = options.token ?? readBridgeToken();
+  const { status, data } = await request("POST", "/scan", { ...options, token, body: { scope } });
+  return { httpStatus: status, ...data };
+}
+
 // Long-polls the bridge until the plugin reports the render result (or timeout)
 export async function waitForRenderResult(requestId, { timeoutSec = 60, ...options } = {}) {
   const token = options.token ?? readBridgeToken();

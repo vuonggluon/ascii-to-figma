@@ -102,7 +102,7 @@ Bridge có thể ghi đè frame trên canvas nên được khoá lại:
 | `POST /registry` | Plugin | Lưu `ui-kit-registry.json` sau khi quét |
 | `POST /render` | Agent (token) | Gửi layout, trả về `requestId` |
 | `GET /result/:id?wait=30` | Agent (token) | Chờ & lấy kết quả dựng của một layout |
-| `POST /scan` | Agent (token) | Yêu cầu plugin quét UI Kit |
+| `POST /scan` | Agent (token) | Yêu cầu plugin quét UI Kit, trả về `requestId` (`409` khi chưa có plugin kết nối); kết quả ở `GET /result/:id` |
 | `GET /registry`, `GET /status` | Agent (token) | Đọc registry / trạng thái bridge |
 | `GET /health` | Bất kỳ | Kiểm tra bridge đang chạy |
 
@@ -121,8 +121,8 @@ Bridge có thể ghi đè frame trên canvas nên được khoá lại:
 ### Bước 2: Quét & Xuất UI Kit Registry (Tab 1: Scan UI Kit)
 1. Mở file Figma chứa UI Kit / Design System của bạn.
 2. Chạy Plugin $\to$ Chọn phạm vi: *Trang hiện tại (Current Page)* hoặc *Tất cả các trang*.
-3. Bấm **🔍 Quét & Cập Nhật Registry**.
-4. Plugin tự động đồng bộ `ui-kit-registry.json` qua Live Bridge, hoặc bấm **📋 Copy Rút Gọn** (danh sách component đã bỏ icon/logo/private — gọn để dán cho Agent) / **💾 Tải JSON**.
+3. Bấm **🔍 Quét & Cập Nhật Registry** — hoặc để Agent chạy `a2f scan` (quét file đang mở trong plugin và chờ tới khi registry được lưu).
+4. Plugin tự động đồng bộ `ui-kit-registry.json` qua Live Bridge (banner báo đã lưu hay chưa), hoặc bấm **📋 Copy Rút Gọn** (danh sách component đã bỏ icon/logo/private — gọn để dán cho Agent) / **💾 Tải JSON**.
 5. Component private (tên bắt đầu bằng `_` hoặc `.`) không được đưa vào registry; component trùng tên được ghi trong `duplicates` để Agent dùng `nodeId`.
 
 ### Bước 3: Lắp ráp Giao diện lên Canvas (Tab 2: Live Bridge / Assemble)
@@ -184,6 +184,7 @@ npm test                                   # toàn bộ test (Node.js >= 18, kh�
 npm run demo                               # biên dịch wireframe mẫu với UI Kit mẫu
 
 # Làm việc với Figma (cần `npm run bridge` + plugin đang mở)
+a2f scan                                                      # quét UI Kit của file đang mở → ./ui-kit-registry.json (làm đầu tiên)
 a2f push screen.ascii --overrides '{"o1001":{"sizing":{"horizontal":"FILL"}},"@screen":{"width":1280}}'
 a2f update orders save Label="Lưu nháp"                       # sửa 1 node theo key, không gửi lại màn hình
 a2f update orders --set '[{"key":"t.0","text":"Tiêu đề mới"},{"key":"pending","gap":24}]'
@@ -202,7 +203,7 @@ a2f registry compact ui-kit-registry.json -o ui-kit-compact.md
 a2f spec ascii                                                # tài liệu cú pháp cho Agent (ascii|json|sizing|edit|commands)
 ```
 
-`push`/`compile` dùng `./ui-kit-registry.json` nếu có (chọn file khác bằng `-r`). Overrides nhắm node theo key, theo đường dẫn key (`pending/o1001`) hoặc `@screen`; `null` xoá một trường.
+`search`, `compile` và `push` file ASCII cần `./ui-kit-registry.json` (hoặc `-r <file>`): chưa có thì CLI báo lỗi và nhắc chạy `a2f scan`, thay vì dựng toàn placeholder. Overrides nhắm node theo key, theo đường dẫn key (`pending/o1001`) hoặc `@screen`; `null` xoá một trường.
 
 ### Token cho Agent
 Mỗi lượt Agent chỉ gửi và nhận phần cần thiết. Số đo chạy thật qua CLI với màn hình finance dashboard (35 node), dùng tokenizer o200k làm thước đo gần đúng:
