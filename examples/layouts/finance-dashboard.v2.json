@@ -3,6 +3,7 @@
   "engine": "bottom-up-autolayout",
   "screen": {
     "name": "Finance Dashboard 1440 - High Fidelity",
+    "key": "finance-dashboard",
     "targetNodeId": "14668:4092",
     "width": 1440,
     "height": 1040,
@@ -26,7 +27,27 @@
           "BrandName": "VOIT Finance",
           "Tagline": "Tài chính số",
           "UserName": "Vương Nguyễn",
-          "UserRole": "VIP Investor"
+          "UserRole": "VIP Investor",
+          "sections": [
+            {
+              "title": "MENU CHÍNH",
+              "items": [
+                { "icon": "📊", "label": "Tổng quan", "active": true },
+                { "icon": "💳", "label": "Giao dịch" },
+                { "icon": "📈", "label": "Danh mục đầu tư" },
+                { "icon": "📑", "label": "Báo cáo tài chính" },
+                { "icon": "👛", "label": "Ví & Thẻ" }
+              ]
+            },
+            {
+              "title": "HỆ THỐNG",
+              "items": [
+                { "icon": "⚙️", "label": "Cài đặt" },
+                { "icon": "🛡️", "label": "Bảo mật & 2FA" },
+                { "icon": "❓", "label": "Trung tâm hỗ trợ" }
+              ]
+            }
+          ]
         }
       },
       {
@@ -83,7 +104,7 @@
                   "Style": "Light",
                   "Active button": "1"
                 },
-                "labels": ["Tất cả", "Tuần này", "Tháng này", "Quý 3", "Năm 2026"]
+                "texts": { "Text@1": "Tất cả", "Text@2": "Tuần này", "Text@3": "Tháng này", "Text@4": "Quý 3", "Text@5": "Năm 2026" }
               },
               {
                 "type": "ROW",
@@ -295,7 +316,8 @@
                       "category": "Dịch vụ công nghệ",
                       "amount": "-$149.00",
                       "isIncome": false,
-                      "iconBg": "#F3F4F6"
+                      "iconBg": "#F3F4F6",
+                      "status": "Thành công"
                     }
                   },
                   {
@@ -308,7 +330,8 @@
                       "category": "Lương & Cổ tức Q3",
                       "amount": "+$5,200.00",
                       "isIncome": true,
-                      "iconBg": "#ECFDF5"
+                      "iconBg": "#ECFDF5",
+                      "status": "Thành công"
                     }
                   },
                   {
@@ -321,7 +344,8 @@
                       "category": "Di chuyển & Đi lại",
                       "amount": "-$18.50",
                       "isIncome": false,
-                      "iconBg": "#F3F4F6"
+                      "iconBg": "#F3F4F6",
+                      "status": "Thành công"
                     }
                   },
                   {
@@ -334,7 +358,8 @@
                       "category": "Ẩm thực & Đồ uống",
                       "amount": "-$5.75",
                       "isIncome": false,
-                      "iconBg": "#F3F4F6"
+                      "iconBg": "#F3F4F6",
+                      "status": "Thành công"
                     }
                   }
                 ]

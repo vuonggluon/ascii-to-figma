@@ -2,8 +2,8 @@
   "version": "1.0",
   "engine": "ascii-figma-assembler",
   "screen": {
-    "name": "Finance Dashboard 1440 - High Fidelity",
-    "targetNodeId": "14668:4092",
+    "name": "Finance Dashboard 1440 - Absolute",
+    "key": "finance-dashboard-v1",
     "width": 1440,
     "height": 960,
     "bg": "#F8FAFC",
@@ -21,7 +21,27 @@
         "BrandName": "VOIT Finance",
         "Tagline": "Tài chính số",
         "UserName": "Vương Nguyễn",
-        "UserRole": "VIP Investor"
+        "UserRole": "VIP Investor",
+        "sections": [
+          {
+            "title": "MENU CHÍNH",
+            "items": [
+              { "icon": "📊", "label": "Tổng quan", "active": true },
+              { "icon": "💳", "label": "Giao dịch" },
+              { "icon": "📈", "label": "Danh mục đầu tư" },
+              { "icon": "📑", "label": "Báo cáo tài chính" },
+              { "icon": "👛", "label": "Ví & Thẻ" }
+            ]
+          },
+          {
+            "title": "HỆ THỐNG",
+            "items": [
+              { "icon": "⚙️", "label": "Cài đặt" },
+              { "icon": "🛡️", "label": "Bảo mật & 2FA" },
+              { "icon": "❓", "label": "Trung tâm hỗ trợ" }
+            ]
+          }
+        ]
       }
     },
     {
@@ -257,7 +277,8 @@
         "category": "Dịch vụ công nghệ",
         "amount": "-$149.00",
         "isIncome": false,
-        "iconBg": "#F3F4F6"
+        "iconBg": "#F3F4F6",
+        "status": "Thành công"
       }
     },
     {
@@ -273,7 +294,8 @@
         "category": "Lương & Cổ tức Q3",
         "amount": "+$5,200.00",
         "isIncome": true,
-        "iconBg": "#ECFDF5"
+        "iconBg": "#ECFDF5",
+        "status": "Thành công"
       }
     },
     {
@@ -289,7 +311,8 @@
         "category": "Di chuyển & Đi lại",
         "amount": "-$18.50",
         "isIncome": false,
-        "iconBg": "#F3F4F6"
+        "iconBg": "#F3F4F6",
+        "status": "Thành công"
       }
     },
     {
@@ -305,7 +328,8 @@
         "category": "Ẩm thực & Đồ uống",
         "amount": "-$5.75",
         "isIncome": false,
-        "iconBg": "#F3F4F6"
+        "iconBg": "#F3F4F6",
+        "status": "Thành công"
       }
     },
     {
