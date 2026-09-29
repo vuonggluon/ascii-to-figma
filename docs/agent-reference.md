@@ -39,11 +39,14 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
    {"type":"ROW","gap":16,"children":[{"componentName":"Card","key":"o1001","properties":{"Title":"Order 1001"}}]}]}}
 ```
 
-- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius`, `strokeColor`, `clipsContent` (default: only containers with `cornerRadius` clip, so kit cards' outside borders/shadows are not cut), `sizing`, `children`.
-- Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `texts` (`{"<layer path>": "text"}`, see `ascii`), `isFallback: true` (plugin placeholder on purpose).
-- Text: `type: "TEXT"`, `text`, `fontSize`, `fontWeight`, `color`, `textAlign`.
+- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius` (n, or `[tl, tr, br, bl]` e.g. a bottom sheet `[16,16,0,0]`), `strokeColor`, `clipsContent` (default: only containers with `cornerRadius` clip, so kit cards' outside borders/shadows are not cut), `sizing`, `children`.
+- Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `texts` (`{"<layer path>": "text"}`, see `ascii`), `tint` (recolor an icon: `"#F59E0B"`), `name` (layer name, e.g. so a component's text paths read `Company/Label`), `isFallback: true` (plugin placeholder on purpose).
+- Text: `type: "TEXT"`, `text`, `textStyle` (a Text Style of the file, e.g. `"Caption large/Medium"` — see `a2f styles`; it sets font, size, line height, so `fontSize`/`fontWeight` are then ignored), or `fontSize`, `fontWeight`; `color`, `textAlign`. Raw texts whose font/weight/size exactly match a Text Style are linked to it after each push; the others are reported (`screen.linkTextStyles: false` turns this off).
+- Colors: `#RRGGBB`, or `#RRGGBBAA` for a translucent fill (dim overlay behind a sheet).
+- `"position": "ABSOLUTE"` + `x`, `y` (and FIXED sizing): the node floats over its auto-layout parent — e.g. a dim layer with a sheet over the screen content.
+- Reusable parts (header, card… repeated on many screens): push a board — `"screen": {"type": "SECTION", …}` makes it a Figma Section (children FIXED width, stacked with the layout's padding/gap; existing ones stay where the designer moved them; a frame board converts in place, keeping its components) — whose containers have `"component": true` and a `name` (`"QLBT/Header"`) — they become main components, updated in place on every push; a component that has instances is never deleted. Inside one, `"toggle": "Cảnh báo"` (or `{"name": "…", "default": false}`) binds a layer's visibility to a boolean property. Give text layers a `name` (their `text.<name>` path). Then `a2f scan --scope page --merge` and use them like kit components: `[QLBT/Thẻ bản tin#n1: Cảnh báo: false | text.Title: …]`.
 - Keys without an explicit `key` are derived: `c.<component-slug>.<n>`, `f.<name-slug>.<n>` (`f.<n>` unnamed), `t.<n>` — counted among siblings. `pull --keys` / `preview --keys` show them all.
-- Overrides (`push --overrides`, `compile --overrides`): `{"<key or key path>": {partial node}, "@screen": {partial screen}}`. A key path may be its end (`pending/o1001`). `null` removes a field; objects merge; arrays replace; `children` cannot be overridden.
+- Overrides (`push --overrides`, `compile --overrides`): `{"<key or key path>": {partial node}, "@screen": {partial screen}, "@layout": {root padding/gap/align}}`. Mobile screen: `"@screen": {"width": 393, "height": "HUG"}` (as tall as its content), `"@layout": {"padding": 0, "gap": 0}`. A key path may be its end (`pending/o1001`). `null` removes a field; objects merge; arrays replace; `children` cannot be overridden.
 - Schema v1.0 (absolute): `screen.layoutMode: "NONE"` and a flat `instances` list with `x`, `y`, `width`, `height`.
 
 ## sizing · Sizing rules
@@ -67,8 +70,9 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 
 | Command | Returns |
 | --- | --- |
-| `scan [--scope all\|page\|selection]` | `{ok, components, pages, file, warnings}` — scans the file open in the plugin into `./ui-kit-registry.json`; run it first |
+| `scan [--scope all\|page\|selection] [--merge]` | `{ok, components, pages, file, warnings, merged}` — scans the file open in the plugin into `./ui-kit-registry.json`; run it first. `--merge` keeps the registry and adds/replaces what was scanned (a board of local components) |
 | `search <words> [--limit N] [--icons]` | registry lines of matching components |
+| `styles [words]` | Text Styles of the file (`name · font size/line-height`), names for `"textStyle"` |
 | `push <file.ascii\|file.json\|-> [--overrides JSON\|file] [--key k] [--name n] [--no-wait]` | `{ok, screen, changes, components, placeholders, warnings}` |
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |

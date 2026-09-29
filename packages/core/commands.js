@@ -17,7 +17,7 @@ import { compileToLayoutV1, compileToLayoutV2 } from "./generator.js";
 import { renderAscii } from "./ascii-renderer.js";
 import { validateLayout } from "./validator.js";
 import { assignKeys } from "./keys.js";
-import { searchRegistry, describeEntry } from "./registry-tools.js";
+import { searchRegistry, describeEntry, mergeRegistry, findTextStyleEntry, textStyleEntries } from "./registry-tools.js";
 import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken } from "./bridge-client.js";
 
 export const DEFAULT_REGISTRY_FILE = "ui-kit-registry.json";
@@ -97,6 +97,13 @@ export function applyOverrides(layout, overrides) {
       result.screen = deepMerge(result.screen || {}, patch);
       continue;
     }
+    // The root layout (padding, gap, alignment of the screen's content)
+    if (target === "@layout") {
+      if ("children" in patch) errors.push(`overrides["@layout"]: không ghi đè "children" — sửa cấu trúc trong ASCII`);
+      else if (result.layout) deepMerge(result.layout, patch);
+      else errors.push(`overrides["@layout"]: layout v1.0 không có layout gốc`);
+      continue;
+    }
     if ("children" in patch) {
       errors.push(`overrides["${target}"]: không ghi đè "children" — sửa cấu trúc trong ASCII`);
       continue;
@@ -166,10 +173,34 @@ export function summarizeResult(result, extraWarnings = []) {
   return summary;
 }
 
+// TEXT nodes naming a text style get its key from the registry, so a style of a library file
+// (not local to the file being edited) can be imported; unknown names are reported before pushing
+export function withTextStyleKeys(layout, registry) {
+  const warnings = [];
+  if (textStyleEntries(registry).length === 0) return { layout, warnings };
+  const result = JSON.parse(JSON.stringify(layout));
+  const missing = new Map();
+  const visit = node => {
+    if (!isPlainObject(node)) return;
+    if (upper(node.type) === "TEXT" && typeof node.textStyle === "string" && node.textStyle.trim()) {
+      const style = findTextStyleEntry(registry, node.textStyle);
+      if (!style) missing.set(node.textStyle, (missing.get(node.textStyle) || 0) + 1);
+      else if (style.key && !node.textStyleKey) node.textStyleKey = style.key;
+    }
+    (node.children || []).forEach(visit);
+  };
+  (result.instances || []).forEach(visit);
+  visit(result.layout || result.tree);
+  for (const [name, count] of missing) warnings.push(`text style "${name}"${count > 1 ? ` ×${count}` : ""} không có trong registry (xem \`a2f styles\`)`);
+  return { layout: result, warnings };
+}
+
 export async function pushLayout(layout, options = {}) {
+  const styled = withTextStyleKeys(layout, options.registry);
+  layout = styled.layout;
   const validation = validateLayout(layout);
   if (!validation.valid) return { ok: false, errors: validation.errors, warnings: validation.warnings };
-  const extra = [...(options.warnings || []), ...validation.warnings];
+  const extra = [...(options.warnings || []), ...styled.warnings, ...validation.warnings];
 
   if (options.wait === false) {
     const response = await pushLayoutToBridge(layout, options);
@@ -193,6 +224,41 @@ export async function updateNodes(screenKey, set, options = {}) {
   if (!validation.valid) return { ok: false, errors: validation.errors };
   const { result } = await runOnFigma(payload, options);
   return summarizeResult(result);
+}
+
+// links: [{ screen, node?, layer?, to, trigger?: "tap" | "delay:<giây>" | "drag", action?: "back", transition?: "slide-up" }]
+// hyperlinks: [{ screen, node, to }] (text → screen) · starts: [{ screen, name }] (flow starting points)
+export async function linkScreens({ links = [], hyperlinks = [], starts = [], reset = true } = {}, options = {}) {
+  const payload = { action: "set-links", links, hyperlinks, starts, reset };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  const summary = summarizeResult(result);
+  for (const field of ["links", "hyperlinks", "starts", "cleared", "missing"]) if (result[field] !== undefined) summary[field] = result[field];
+  return summary;
+}
+
+// Static connectors: copies of a connector already in the file (template id) between the nodes of `connectors`
+// connectors: [{ screen, node?, layer?, to, label?, dashed? }]
+export async function connectScreens({ template, connectors = [], reset = true, adopt, park } = {}, options = {}) {
+  const payload = adopt ? { action: "set-connectors", adopt, park } : { action: "set-connectors", template, connectors, reset };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  const summary = summarizeResult(result);
+  for (const field of ["connectors", "cleared", "missing", "adopted"]) if (result[field] !== undefined) summary[field] = result[field];
+  return summary;
+}
+
+// Any node of the open file (id "123:456" or the current selection): type, geometry, connector/text details
+export async function inspectNode(nodeId, options = {}) {
+  const payload = { action: "inspect-node", depth: options.depth || 2 };
+  if (nodeId) payload.targetNodeId = nodeId;
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, page: result.page, node: result.node, editor: result.editor, api: result.api };
 }
 
 export async function readScreen(target, options = {}) {
@@ -225,10 +291,14 @@ function samePath(a, b) {
 }
 
 // Scans the UI Kit in the Figma file open in the plugin; the bridge writes ui-kit-registry.json
-export async function scanUiKit({ scope = "all", timeoutSec = 300, ...options } = {}) {
+// merge: keep the current registry (the Design System) and add/replace what this scan found —
+// used after pushing a board of local components: `scan --scope page --merge`
+export async function scanUiKit({ scope = "all", timeoutSec = 300, merge = false, ...options } = {}) {
   if (!SCAN_SCOPES.includes(scope)) return { ok: false, error: `scope phải là ${SCAN_SCOPES.join(" | ")}` };
   const token = options.token ?? readBridgeToken();
   if (!token) throw new Error("Chưa có bridge token. Hãy chạy `npm run bridge` trước (token được lưu vào .bridge-token).");
+  const registryFile = options.registryFile || DEFAULT_REGISTRY_FILE;
+  const base = merge && fs.existsSync(registryFile) ? JSON.parse(fs.readFileSync(registryFile, "utf8")) : null;
 
   let response;
   try {
@@ -253,6 +323,14 @@ export async function scanUiKit({ scope = "all", timeoutSec = 300, ...options } 
     warnings.push(`Bridge lưu registry ở ${result.path} — chạy CLI trong thư mục đó hoặc thêm -r ${result.path}`);
   }
   const answer = { ok: true, components: result.count, pages: result.pages, file: result.path };
+  if (base) {
+    const written = result.path || registryFile;
+    const scanned = JSON.parse(fs.readFileSync(written, "utf8"));
+    const { registry, stats } = mergeRegistry(base, scanned);
+    fs.writeFileSync(written, JSON.stringify(registry, null, 2), "utf8");
+    answer.components = Object.keys(registry.components).length;
+    answer.merged = stats;
+  }
   if (warnings.length) answer.warnings = warnings;
   return answer;
 }

@@ -12,8 +12,8 @@ const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME"
 const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
 const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
 const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
-const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts"]);
-const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors"]);
+const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const NODE_ID = /^\d+:\d+$/;
 const MAX_DEPTH = 40;
 const MAX_KEY_LENGTH = 120;
@@ -105,7 +105,7 @@ function validatePadding(padding, path, report) {
 
 function validateColor(value, path, report) {
   if (value !== undefined && !(typeof value === "string" && HEX_COLOR.test(value))) {
-    report.error(`${path} = ${JSON.stringify(value)} không phải màu hex (#RRGGBB)`);
+    report.error(`${path} = ${JSON.stringify(value)} không phải màu hex (#RRGGBB, hoặc #RRGGBBAA khi cần độ trong suốt)`);
   }
 }
 
@@ -126,6 +126,11 @@ function validateContainerProps(spec, path, report) {
     report.warning(`${path}: alignItems BASELINE chỉ có tác dụng với container HORIZONTAL`);
   }
   validatePadding(spec.padding, path, report);
+  const radius = spec.cornerRadius;
+  if (radius !== undefined && !(typeof radius === "number" && Number.isFinite(radius) && radius >= 0) &&
+    !(Array.isArray(radius) && radius.length === 4 && radius.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0))) {
+    report.error(`${path}.cornerRadius phải là số ≥ 0 hoặc [trên-trái, trên-phải, dưới-phải, dưới-trái]`);
+  }
   validateColor(spec.bg, `${path}.bg`, report);
   validateColor(spec.strokeColor, `${path}.strokeColor`, report);
   if (spec.clipsContent !== undefined && typeof spec.clipsContent !== "boolean") {
@@ -163,6 +168,7 @@ function validateInstance(spec, path, report) {
     report.warning(`${path}.variant không được dùng — đưa variant vào properties (vd "properties": { "Size": "Large" })`);
   }
   validateTexts(spec.texts, path, report);
+  validateColor(spec.tint, `${path}.tint`, report);
   for (const key of REMOVED_TEXT_FIELDS) {
     if (spec[key] !== undefined) report.error(`${path}.${key} đã bỏ (ghi theo thứ tự layer) — dùng "texts": { "<tên layer>": "nội dung" }, tên layer xem bằng \`a2f search\``);
   }
@@ -176,6 +182,15 @@ function validateText(spec, path, report) {
   if (typeof text !== "string" && typeof text !== "number") report.error(`${path}: TEXT cần "text"`);
   if (spec.fontSize !== undefined && !isPositive(spec.fontSize)) report.error(`${path}.fontSize phải là số > 0`);
   validateColor(spec.color, `${path}.color`, report);
+  if (spec.textStyle !== undefined) {
+    if (typeof spec.textStyle !== "string" || !spec.textStyle.trim()) report.error(`${path}.textStyle phải là tên text style (vd "Caption large/Medium")`);
+    else if (spec.fontSize !== undefined || spec.fontWeight !== undefined) {
+      report.warning(`${path}: có "textStyle" nên fontSize/fontWeight bị bỏ qua — text style quyết định font, cỡ và line-height`);
+    }
+  }
+  if (spec.textStyleKey !== undefined && (typeof spec.textStyleKey !== "string" || !spec.textStyleKey.trim())) {
+    report.error(`${path}.textStyleKey phải là key của text style (chuỗi)`);
+  }
 }
 
 function validateNodeKey(spec, path, report) {
@@ -195,7 +210,31 @@ function validateSiblingKeys(children, path, report) {
   }
 }
 
-function validateTreeNode(spec, path, depth, report) {
+// "toggle": "Name" | { name, default } — visibility bound to a boolean property of the enclosing component
+function validateToggle(spec, path, insideComponent, report) {
+  if (spec.toggle === undefined) return;
+  const toggle = spec.toggle;
+  const ok = (typeof toggle === "string" && toggle.trim()) ||
+    (isObject(toggle) && typeof toggle.name === "string" && toggle.name.trim() && (toggle.default === undefined || typeof toggle.default === "boolean"));
+  if (!ok) return report.error(`${path}.toggle phải là tên property (chuỗi) hoặc { "name": "...", "default": true|false }`);
+  if (!insideComponent) report.warning(`${path}: "toggle" chỉ có tác dụng với layer nằm trong một container "component": true → bị bỏ qua`);
+}
+
+// "position": "ABSOLUTE" + x/y: floats over its auto-layout parent; it cannot FILL
+function validatePosition(spec, path, report) {
+  if (spec.position === undefined) return;
+  const position = typeof spec.position === "string" ? spec.position.toUpperCase() : "";
+  if (position !== "ABSOLUTE" && position !== "AUTO") return report.error(`${path}.position phải là "ABSOLUTE" hoặc "AUTO"`);
+  for (const axis of ["x", "y"]) {
+    if (spec[axis] !== undefined && !(typeof spec[axis] === "number" && Number.isFinite(spec[axis]))) report.error(`${path}.${axis} phải là số`);
+  }
+  const sizing = isObject(spec.sizing) ? spec.sizing : {};
+  if (position === "ABSOLUTE" && (sizing.horizontal === "FILL" || sizing.vertical === "FILL")) {
+    report.warning(`${path}: layer "position": "ABSOLUTE" không FILL được — dùng FIXED với width/height`);
+  }
+}
+
+function validateTreeNode(spec, path, depth, report, insideComponent = false) {
   if (!isObject(spec)) {
     report.error(`${path}: node phải là object`);
     return;
@@ -208,6 +247,8 @@ function validateTreeNode(spec, path, depth, report) {
   const type = typeof spec.type === "string" ? spec.type.toUpperCase() : undefined;
   validateSizing(spec.sizing, path, report);
   validateNodeKey(spec, path, report);
+  validateToggle(spec, path, insideComponent, report);
+  validatePosition(spec, path, report);
 
   if (kind === "text") return validateText(spec, path, report);
   if (kind === "instance") return validateInstance(spec, path, report);
@@ -216,6 +257,14 @@ function validateTreeNode(spec, path, depth, report) {
     report.warning(`${path}: type "${spec.type}" không được hỗ trợ → sẽ dựng như CONTAINER`);
   }
   validateContainerProps(spec, path, report);
+  if (spec.component !== undefined && typeof spec.component !== "boolean") {
+    report.error(`${path}.component phải là true/false`);
+  }
+  const isComponent = spec.component === true;
+  if (isComponent && insideComponent) report.warning(`${path}: component không lồng được trong component khác → sẽ dựng như frame`);
+  if (isComponent && !insideComponent && !(typeof spec.name === "string" && spec.name.trim())) {
+    report.warning(`${path}: component nên có "name" — đó là tên dùng trong ASCII ([Tên component: …])`);
+  }
 
   if (spec.children === undefined || (Array.isArray(spec.children) && spec.children.length === 0)) {
     // An empty frame with a fill or stroke is a shape (chart bar, divider, swatch); only invisible ones are suspicious
@@ -233,7 +282,7 @@ function validateTreeNode(spec, path, depth, report) {
   for (const message of findFillConflicts(spec.name || path, containerSizing(spec), horizontal, spec.children, stretchAxis)) {
     report.warning(`${path}: ${message}`);
   }
-  spec.children.forEach((child, index) => validateTreeNode(child, `${path} > ${describe(child, index)}`, depth + 1, report));
+  spec.children.forEach((child, index) => validateTreeNode(child, `${path} > ${describe(child, index)}`, depth + 1, report, insideComponent || isComponent));
 }
 
 function validateScreen(screen, report, { requireSize }) {
@@ -242,11 +291,20 @@ function validateScreen(screen, report, { requireSize }) {
     report.error(`screen phải là object`);
     return;
   }
+  const isSection = String(screen.type || "").toUpperCase() === "SECTION";
   for (const key of ["width", "height"]) {
-    if (screen[key] !== undefined && !isPositive(screen[key])) report.error(`screen.${key} phải là số > 0`);
+    if (isSection && key === "height" && screen.height === undefined) continue; // a section grows around its content
+    const hug = key === "height" && typeof screen.height === "string" && screen.height.toUpperCase() === "HUG";
+    if (screen[key] !== undefined && !isPositive(screen[key]) && !hug) report.error(`screen.${key} phải là số > 0${key === "height" ? ' (hoặc "HUG": cao theo nội dung)' : ""}`);
     else if (requireSize && screen[key] === undefined) report.warning(`screen.${key} chưa có → dùng mặc định`);
   }
   validateColor(screen.bg, "screen.bg", report);
+  if (screen.type !== undefined && !["FRAME", "SECTION"].includes(String(screen.type).toUpperCase())) {
+    report.error(`screen.type phải là "FRAME" (mặc định) hoặc "SECTION"`);
+  }
+  for (const flag of ["linkColors", "linkTextStyles", "restack", "reposition"]) {
+    if (screen[flag] !== undefined && typeof screen[flag] !== "boolean") report.error(`screen.${flag} phải là true/false`);
+  }
   if (screen.layoutMode !== undefined && !["NONE", "HORIZONTAL", "VERTICAL"].includes(screen.layoutMode)) {
     report.error(`screen.layoutMode phải là NONE | HORIZONTAL | VERTICAL`);
   }
@@ -288,6 +346,26 @@ function validateUpdateSet(payload, report) {
   });
 }
 
+function validateLinks(payload, report) {
+  const list = (name, need) => {
+    if (payload[name] === undefined) return [];
+    if (!Array.isArray(payload[name])) { report.error(`${name} phải là mảng`); return []; }
+    payload[name].forEach((entry, i) => {
+      if (!isObject(entry)) return report.error(`${name}[${i}] phải là object`);
+      for (const field of need) {
+        if (typeof entry[field] !== "string" || !entry[field]) report.error(`${name}[${i}] cần "${field}"`);
+      }
+    });
+    return payload[name];
+  };
+  list("links", ["screen"]).forEach((entry, i) => {
+    if (entry.action === "back") return;
+    if (typeof entry.to !== "string" || !entry.to) report.error(`links[${i}] cần "to" (key màn hình đích) hoặc action "back"`);
+  });
+  list("hyperlinks", ["screen", "node", "to"]);
+  list("starts", ["screen"]);
+}
+
 export function validateLayout(payload) {
   const errors = [];
   const warnings = [];
@@ -312,6 +390,13 @@ export function validateLayout(payload) {
       report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
     }
     if (payload.action === "update-nodes") validateUpdateSet(payload, report);
+    if (payload.action === "set-links") validateLinks(payload, report);
+    if (payload.action === "set-connectors") {
+      if (payload.adopt !== undefined) {
+        if (typeof payload.adopt !== "string" || !NODE_ID.test(payload.adopt)) report.error(`adopt phải là id "123:456" của một connector`);
+      } else if (typeof payload.template !== "string" || !NODE_ID.test(payload.template)) report.error(`set-connectors cần "template" (id "123:456" của connector mẫu)`);
+      validateLinks({ links: payload.connectors }, report);
+    }
     if (payload.scale !== undefined && !(typeof payload.scale === "number" && payload.scale > 0 && payload.scale <= 4)) {
       report.error(`scale ${JSON.stringify(payload.scale)} phải là số trong (0, 4]`);
     }
@@ -345,6 +430,13 @@ export function validateLayout(payload) {
         const stretchAxis = tree.alignItems === "STRETCH" ? (horizontal ? "vertical" : "horizontal") : null;
         for (const message of findFillConflicts("SCREEN", { horizontal: "FIXED", vertical: "FIXED" }, horizontal, tree.children, stretchAxis)) {
           report.warning(`layout: ${message}`);
+        }
+        // A section has no auto layout: its direct children cannot FILL (they are stacked by padding/gap)
+        if (String(screen.type || "").toUpperCase() === "SECTION") {
+          const filling = tree.children.filter(child => isObject(child) && (childSizing(child, stretchAxis).horizontal === "FILL" || childSizing(child, stretchAxis).vertical === "FILL"));
+          if (filling.length) {
+            report.warning(`layout: screen là SECTION (không có auto layout) nên con trực tiếp không FILL được: ${filling.slice(0, 3).map((c, i) => describe(c, i)).join(", ")} — dùng width/height FIXED`);
+          }
         }
         tree.children.forEach((child, index) => validateTreeNode(child, `layout > ${describe(child, index)}`, 1, report));
       }

@@ -86,3 +86,41 @@ test("texts must map layer paths to text; index-based textOverrides is gone", ()
   const update = validateLayout({ action: "update-nodes", key: "s", set: [{ key: "a", texts: { Title: null } }] });
   assert.deepEqual(update.errors, [], "null puts the component's text back in update-nodes");
 });
+
+test("components, toggles and #RRGGBBAA colors", () => {
+  const ok = validateLayout(tree([{
+    type: "CONTAINER", name: "QLBT/Thẻ", component: true, bg: "#0F172A66",
+    children: [
+      { type: "TEXT", text: "Cảnh báo", toggle: "Cảnh báo" },
+      { type: "TEXT", text: "Đang thu thập", toggle: { name: "Đang thu thập", default: false } },
+      { type: "CONTAINER", name: "Nested", component: true, bg: "#FFFFFF" }
+    ]
+  }]));
+  assert.ok(ok.valid, ok.errors.join("\n"));
+  assert.deepEqual(ok.warnings.map(w => w.replace(/^.*: /, "")), ["component không lồng được trong component khác → sẽ dựng như frame"]);
+
+  const bad = validateLayout(tree([
+    { type: "TEXT", text: "x", toggle: "Hiện" },
+    { type: "CONTAINER", component: "yes", bg: "#12345" },
+    { type: "CONTAINER", component: true, bg: "#FFF", children: [{ type: "TEXT", text: "y", toggle: { name: "" } }] }
+  ]));
+  assert.equal(bad.valid, false);
+  assert.equal(bad.errors.length, 3, bad.errors.join("\n"));
+  assert.ok(bad.warnings.some(w => w.includes('"toggle" chỉ có tác dụng')));
+  assert.ok(bad.warnings.some(w => w.includes('component nên có "name"')));
+});
+
+test('set-links: cần "to" (trừ action back) và các hyperlink đủ trường', () => {
+  const ok = validateLayout({ action: 'set-links', links: [{ screen: 'a', to: 'b' }, { screen: 'a', action: 'back' }], hyperlinks: [{ screen: 'a', node: 't', to: 'b' }], starts: [{ screen: 'a' }] });
+  assert.equal(ok.valid, true);
+  const bad = validateLayout({ action: 'set-links', links: [{ screen: 'a' }], hyperlinks: [{ screen: 'a' }] });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.some(e => e.includes('links[0]')));
+});
+
+test('set-connectors: cần template là id node và các dây có "to"', () => {
+  assert.equal(validateLayout({ action: 'set-connectors', template: '12481:256394', connectors: [{ screen: 'a', to: 'b', label: 'Tap' }] }).valid, true);
+  const bad = validateLayout({ action: 'set-connectors', template: 'abc', connectors: [{ screen: 'a' }] });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.some(e => e.includes('template')));
+});

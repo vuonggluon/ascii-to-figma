@@ -117,3 +117,65 @@ export function compactRegistry(registry, { includeIcons = false, includePrivate
   for (const entry of kept) lines.push(describeEntry(entry));
   return lines.join("\n");
 }
+
+// Adds a partial scan (e.g. the page holding a project's own components) to an existing registry:
+// entries of the scanned pages from the same file are replaced (so deleted components go away),
+// everything else — typically the Design System — is kept. A selection scan only adds/replaces.
+export function mergeRegistry(base, scanned) {
+  const baseMeta = (base && base.metadata) || {};
+  const meta = (scanned && scanned.metadata) || {};
+  const baseComponents = (base && base.components) || {};
+  const incoming = (scanned && scanned.components) || {};
+  const replacedPages = meta.scope === "selection" ? new Set() : new Set(meta.pageNames || []);
+  const fromScannedFile = def => (def.fileName || baseMeta.fileName) === meta.fileName;
+
+  const components = {};
+  const stats = { added: 0, replaced: 0, removed: 0 };
+  for (const [name, def] of Object.entries(baseComponents)) {
+    if (name in incoming) {
+      stats.replaced++;
+      continue;
+    }
+    if (replacedPages.has(def.pageName) && fromScannedFile(def)) {
+      stats.removed++;
+      continue;
+    }
+    components[name] = def;
+  }
+  for (const [name, def] of Object.entries(incoming)) {
+    if (!(name in baseComponents)) stats.added++;
+    components[name] = meta.fileName && meta.fileName !== baseMeta.fileName ? { ...def, fileName: meta.fileName } : def;
+  }
+
+  const merge = { scannedAt: meta.scannedAt, fileName: meta.fileName, scope: meta.scope, pageNames: meta.pageNames, count: Object.keys(incoming).length };
+  const metadata = Object.keys(baseMeta).length
+    ? { ...baseMeta, merged: [...(Array.isArray(baseMeta.merged) ? baseMeta.merged : []), merge] }
+    : { ...meta };
+  const registry = { metadata, components };
+  const textStyles = { ...((base && base.textStyles) || {}), ...((scanned && scanned.textStyles) || {}) };
+  if (Object.keys(textStyles).length) registry.textStyles = textStyles;
+  return { registry, stats };
+}
+
+// Text styles of the scanned file: { [name]: { name, id, key, fontFamily, fontStyle, fontSize, lineHeight } }
+export function textStyleEntries(registry) {
+  return Object.values((registry && registry.textStyles) || {});
+}
+
+export function findTextStyleEntry(registry, name) {
+  const wanted = String(name || "").trim().toLowerCase();
+  return textStyleEntries(registry).find(style => String(style.name).toLowerCase() === wanted) || null;
+}
+
+// "- Caption large/Medium · Inter Medium 14/20"
+export function describeTextStyle(style) {
+  return `- ${style.name} · ${style.fontFamily} ${style.fontStyle} ${style.fontSize}/${style.lineHeight}`;
+}
+
+export function searchTextStyles(registry, query = "") {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+  return textStyleEntries(registry).filter(style => {
+    const haystack = `${style.name} ${style.fontStyle} ${style.fontSize}`.toLowerCase();
+    return words.every(word => haystack.includes(word));
+  });
+}

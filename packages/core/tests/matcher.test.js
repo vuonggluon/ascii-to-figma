@@ -83,3 +83,32 @@ test("compact registry drops icons/private and strips prop ids", () => {
   assert.ok(text.includes("- Primary Button (Page: Buttons | Variants: [Size: Small/Medium/Large] | Props: [Label, Icon Leading])"));
   assert.match(text, /bỏ qua 8 icon\/logo, 2 private/);
 });
+
+test("mergeRegistry adds a page scan to the Design System and drops components deleted from that page", async () => {
+  const { mergeRegistry } = await import("../registry-tools.js");
+  const base = {
+    metadata: { fileName: "DS", scope: "all", pageNames: ["Buttons", "Screens"] },
+    components: {
+      Button: { name: "Button", id: "1:1", pageName: "Buttons" },
+      "QLBT/Old": { name: "QLBT/Old", id: "2:1", pageName: "Screens" },
+      "QLBT/Card": { name: "QLBT/Card", id: "2:2", pageName: "Screens" }
+    }
+  };
+  const scanned = {
+    metadata: { fileName: "DS", scope: "page", pageNames: ["Screens"], scannedAt: "now" },
+    components: { "QLBT/Card": { name: "QLBT/Card", id: "2:9", pageName: "Screens" }, "QLBT/Chip": { name: "QLBT/Chip", id: "2:3", pageName: "Screens" } }
+  };
+  const { registry, stats } = mergeRegistry(base, scanned);
+  assert.deepEqual(Object.keys(registry.components).sort(), ["Button", "QLBT/Card", "QLBT/Chip"]);
+  assert.equal(registry.components["QLBT/Card"].id, "2:9");
+  assert.deepEqual(stats, { added: 1, replaced: 1, removed: 1 });
+  assert.equal(registry.metadata.fileName, "DS");
+  assert.equal(registry.metadata.merged.length, 1);
+
+  const styled = mergeRegistry({ ...base, textStyles: { A: { name: "A" } } }, { ...scanned, textStyles: { B: { name: "B" } } });
+  assert.deepEqual(Object.keys(styled.registry.textStyles), ["A", "B"]);
+
+  // A selection scan never removes anything
+  const selection = mergeRegistry(base, { ...scanned, metadata: { ...scanned.metadata, scope: "selection" } });
+  assert.equal(selection.stats.removed, 0);
+});

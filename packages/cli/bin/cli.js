@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { compileToMcpScript, validateLayout, compactRegistry, renderAscii } from '../../core/index.js';
+import { searchTextStyles, describeTextStyle } from '../../core/registry-tools.js';
 import {
   loadRegistry,
   applyOverrides,
@@ -17,6 +18,9 @@ import {
   pushLayout,
   pushAscii,
   updateNodes,
+  linkScreens,
+  inspectNode,
+  connectScreens,
   readScreen,
   snapshotScreen,
   listTexts,
@@ -35,17 +39,22 @@ function printHelp() {
   console.log(`ascii-to-figma — ASCII wireframe → Figma (UI Kit components)
 
 Figma (cần \`npm run bridge\` + plugin đang mở):
-  scan [--scope all|page|selection]   Quét UI Kit của file đang mở → ./ui-kit-registry.json (làm đầu tiên)
+  scan [--scope all|page|selection] [--merge]   Quét UI Kit của file đang mở → ./ui-kit-registry.json (làm đầu tiên);
+                                  --merge: giữ registry hiện có, chỉ thêm/thay component vừa quét (vd. component tự dựng)
   push <file.ascii|file.json|->   Dựng/cập nhật màn hình. ASCII được biên dịch trước (--overrides, -r)
   update <screen> <nodeKey> [prop=giá trị ...] [text.<layer>=chữ ...] [--text T] [--patch JSON]   Sửa vài node theo key
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  connect <connectors.json>       Dây nối tĩnh: nhân bản một connector có sẵn trong file (template) giữa các node như lệnh link; chạy lại được
+  inspect [nodeId] [--depth N]    Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn
+  link <links.json|JSON>          Gắn prototype: tương tác chạm → màn khác, hyperlink trong text, điểm bắt đầu flow (chạy lại được)
   texts <screen> <nodeKey>        Các text layer của 1 component trên màn hình (đường dẫn cho text.<layer>)
   screens [delete <key>]          Liệt kê / xoá màn hình do công cụ quản lý
 
 Offline:
   search <từ khoá> [-r registry] [--limit N] [--icons]   Tìm component trong registry
+  styles [từ khoá]                                       Text style của file (tên dùng cho "textStyle")
   compile <file.ascii> [-o file.json] [--mcp]            ASCII → layout JSON
   preview <layout.json> [--keys] [--compact]             Layout JSON → ASCII
   validate <layout.json>                                 Kiểm tra layout JSON
@@ -60,11 +69,11 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
-  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate'
+  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge'
 };
 
 let flags = { _: [], json: args.includes('--json') };
@@ -191,7 +200,14 @@ async function runPush() {
       if (applied.errors.length) return report({ ok: false, errors: applied.errors });
       layout = applied.layout;
     }
-    return reportRender(await pushLayout(layout, options));
+    // Optional for JSON: text styles named in the layout get their key (library files)
+    let registry;
+    try {
+      registry = loadRegistry(flags.registry).registry;
+    } catch (e) {
+      registry = undefined;
+    }
+    return reportRender(await pushLayout(layout, { ...options, registry }));
   }
 
   reportRender(await pushAscii(text, {
@@ -251,14 +267,37 @@ async function runPull() {
   report({ ...result, ok: true }, flags.output ? [`OK ${result.screen} → ${flags.output}`] : []);
 }
 
+async function runLink() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: link <links.json> (links, hyperlinks, starts)');
+  const spec = parseJsonArg(file, 'link');
+  const result = await linkScreens(spec, bridgeOptions());
+  const line = result.ok ? [`OK ${result.links} liên kết, ${result.hyperlinks} hyperlink, ${result.starts} điểm bắt đầu flow (đã xoá ${result.cleared} cũ, thiếu ${result.missing})`] : [];
+  report(result, line);
+}
+
+async function runConnect() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: connect <connectors.json> ({ template, connectors })');
+  const result = await connectScreens(parseJsonArg(file, 'connect'), bridgeOptions());
+  report(result, result.ok ? [`OK ${result.connectors} dây nối (đã xoá ${result.cleared} cũ, thiếu ${result.missing})`] : []);
+}
+
+async function runInspect() {
+  const result = await inspectNode(flags._[0], { ...bridgeOptions(), depth: flags.depth });
+  console.log(JSON.stringify(result.ok ? { editor: result.editor, api: result.api, node: result.node } : result, null, 2));
+  if (!result.ok) process.exitCode = 1;
+}
+
 async function runSnapshot() {
   const result = await snapshotScreen(flags._[0], { ...bridgeOptions(), output: flags.output, scale: flags.scale });
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
 async function runScan() {
-  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300 });
-  report(result, result.ok ? [`OK ${result.components} component (${result.pages ?? '?'} trang) → ${result.file}`] : []);
+  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry });
+  const merged = result.merged ? ` (gộp: +${result.merged.added}, thay ${result.merged.replaced}, bỏ ${result.merged.removed})` : '';
+  report(result, result.ok ? [`OK ${result.components} component (${result.pages ?? '?'} trang)${merged} → ${result.file}`] : []);
 }
 
 async function runTexts() {
@@ -290,6 +329,14 @@ function runSearch() {
   if (!query) fail('Thiếu từ khoá: search <từ khoá>');
   const result = searchComponents(requireRegistry(), query, { limit: flags.limit || 10, includeIcons: flags.icons });
   report(result, result.results.length ? result.results : ['(không có component phù hợp)']);
+}
+
+function runStyles() {
+  const registry = requireRegistry();
+  if (!registry.textStyles) fail('Registry chưa có text style — quét lại: `a2f scan` (hoặc `a2f scan --scope page --merge`)');
+  const styles = searchTextStyles(registry, flags._.join(' '));
+  report({ ok: true, count: styles.length, textStyles: styles.map(s => ({ name: s.name, font: `${s.fontFamily} ${s.fontStyle}`, size: s.fontSize, lineHeight: s.lineHeight })) },
+    styles.length ? styles.map(describeTextStyle) : ['(không có text style phù hợp)']);
 }
 
 function runCompile() {
@@ -366,10 +413,14 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'update') await guard(runUpdate);
   else if (command === 'pull') await guard(runPull);
   else if (command === 'snapshot') await guard(runSnapshot);
+  else if (command === 'link') await guard(runLink);
+  else if (command === 'inspect') await guard(runInspect);
+  else if (command === 'connect') await guard(runConnect);
   else if (command === 'texts') await guard(runTexts);
   else if (command === 'scan') await guard(runScan);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
+  else if (command === 'styles') runStyles();
   else if (command === 'compile') runCompile();
   else if (command === 'preview') runPreview();
   else if (command === 'validate') runValidate();

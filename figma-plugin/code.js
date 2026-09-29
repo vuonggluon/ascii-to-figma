@@ -76,21 +76,23 @@ function trySizing(node, horizontal, vertical) {
 // ----------------------------------------------------------------------------
 // Colors
 // ----------------------------------------------------------------------------
+// "#RGB" | "#RRGGBB" | "#RRGGBBAA" → { r, g, b } (+ a when the hex carries an alpha channel)
 function hexToRgb(hex) {
   if (typeof hex !== "string") return null;
   let clean = hex.trim().replace(/^#/, "");
   if (/^[0-9a-f]{3}$/i.test(clean)) clean = clean.split("").map(c => c + c).join("");
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return null;
-  const num = parseInt(clean, 16);
-  return {
-    r: ((num >> 16) & 255) / 255,
-    g: ((num >> 8) & 255) / 255,
-    b: (num & 255) / 255
-  };
+  if (!/^([0-9a-f]{6}|[0-9a-f]{8})$/i.test(clean)) return null;
+  const channel = index => parseInt(clean.slice(index, index + 2), 16) / 255;
+  const rgb = { r: channel(0), g: channel(2), b: channel(4) };
+  if (clean.length === 8) rgb.a = channel(6);
+  return rgb;
 }
 
 function toRgb(color) {
-  if (typeof color === "string") return hexToRgb(color);
+  if (typeof color === "string") {
+    const parsed = hexToRgb(color);
+    return parsed ? { r: parsed.r, g: parsed.g, b: parsed.b } : null;
+  }
   if (color && typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
     return { r: color.r, g: color.g, b: color.b };
   }
@@ -102,26 +104,36 @@ function rgbToHex(c) {
   return `#${part(c.r)}${part(c.g)}${part(c.b)}`.toUpperCase();
 }
 
+// Solid paint for a hex color; "#RRGGBBAA" becomes the paint's opacity (dim overlays, tints)
+function solidPaint(color) {
+  const rgb = toRgb(color);
+  if (!rgb) return null;
+  const parsed = typeof color === "string" ? hexToRgb(color) : null;
+  const paint = { type: "SOLID", color: rgb };
+  if (parsed && typeof parsed.a === "number" && parsed.a < 1) paint.opacity = Math.round(parsed.a * 1000) / 1000;
+  return paint;
+}
+
 // Color intent (e.g. "label/secondary") recorded when the engine creates a node, used when linking to Variables
 const colorHints = new Map();
 
 function setFillColor(node, color, hint) {
-  const rgb = toRgb(color);
-  if (!rgb) {
-    warn(`Màu không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB)`);
+  const paint = solidPaint(color);
+  if (!paint) {
+    warn(`Màu không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB hoặc #RRGGBBAA)`);
     return;
   }
-  node.fills = [{ type: "SOLID", color: rgb }];
+  node.fills = [paint];
   if (hint) colorHints.set(`${node.id}:fills`, hint);
 }
 
 function setStrokeColor(node, color, hint) {
-  const rgb = toRgb(color);
-  if (!rgb) {
-    warn(`Màu viền không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB)`);
+  const paint = solidPaint(color);
+  if (!paint) {
+    warn(`Màu viền không hợp lệ ${JSON.stringify(color)} trên "${node.name}" (cần dạng #RRGGBB hoặc #RRGGBBAA)`);
     return;
   }
-  node.strokes = [{ type: "SOLID", color: rgb }];
+  node.strokes = [paint];
   if (hint) colorHints.set(`${node.id}:strokes`, hint);
 }
 
@@ -266,7 +278,8 @@ async function linkPaints(node, prop, stats) {
   let changed = false;
   const next = [];
   for (const paint of paints) {
-    if (paint.type !== "SOLID" || (paint.boundVariables && paint.boundVariables.color)) {
+    // Translucent paints stay raw: binding a color Variable (or a Paint Style) resets the paint's opacity
+    if (paint.type !== "SOLID" || (paint.boundVariables && paint.boundVariables.color) || paint.opacity < 1) {
       next.push(paint);
       continue;
     }
@@ -523,6 +536,135 @@ function makeText(characters, options) {
 }
 
 // ----------------------------------------------------------------------------
+// Text styles: "textStyle" on a TEXT node (by name, or textStyleKey for a library style),
+// and auto-linking of raw engine texts to the style with the same font, weight and size
+// ----------------------------------------------------------------------------
+let textStyleLibrary = null; // { styles: TextStyle[], byName: Map<lowercase name, TextStyle> }
+
+function normalizeFontStyle(style) {
+  return String(style || "").toLowerCase().replace(/[\s_-]+/g, "");
+}
+
+async function loadTextStyleLibrary() {
+  let styles = [];
+  try {
+    styles = await figma.getLocalTextStylesAsync();
+  } catch (e) {
+    warn(`Không đọc được Text Styles: ${errorMessage(e)}`);
+  }
+  const byName = new Map();
+  for (const style of styles) {
+    const name = String(style.name || "").trim().toLowerCase();
+    if (name && !byName.has(name)) byName.set(name, style);
+  }
+  textStyleLibrary = { styles, byName };
+  return textStyleLibrary;
+}
+
+async function findTextStyle(spec) {
+  const library = textStyleLibrary || await loadTextStyleLibrary();
+  const name = String(spec.textStyle || "").trim();
+  const local = library.byName.get(name.toLowerCase());
+  if (local) return local;
+  if (typeof spec.textStyleKey === "string" && spec.textStyleKey.trim()) {
+    try {
+      const imported = await figma.importStyleByKeyAsync(spec.textStyleKey.trim());
+      if (imported && imported.type === "TEXT") return imported;
+    } catch (e) { /* not a published library style */ }
+  }
+  return null;
+}
+
+async function setTextStyle(node, style, label) {
+  if (!(await loadFont(style.fontName))) {
+    warn(`${label}: không tải được font "${style.fontName.family} ${style.fontName.style}" của text style "${style.name}"`);
+    return false;
+  }
+  try {
+    await node.setTextStyleIdAsync(style.id);
+    return true;
+  } catch (e) {
+    warn(`${label}: không gắn được text style "${style.name}" — ${errorMessage(e)}`);
+    return false;
+  }
+}
+
+// The style controls font, size, line height and letter spacing; fill and alignment stay on the node
+async function applyTextStyle(node, spec) {
+  const wanted = typeof spec.textStyle === "string" && spec.textStyle.trim();
+  if (!wanted) return;
+  const label = `Text "${String(node.characters).slice(0, 30)}"`;
+  const style = await findTextStyle(spec);
+  if (!style) {
+    warn(`${label}: không có text style "${spec.textStyle}" → giữ cỡ/độ đậm ghi tay (xem \`a2f styles\`)`);
+    return;
+  }
+  await setTextStyle(node, style, label);
+}
+
+function textStyleSignature(fontName, fontSize) {
+  return `${String(fontName.family).toLowerCase()}|${normalizeFontStyle(fontName.style)}|${Math.round(fontSize * 100) / 100}`;
+}
+
+// Raw texts the engine created (not inside instances) take the style with the same family, weight
+// and size. Never rounds: a text with no exact match stays raw and is reported.
+async function linkTextStyles(root) {
+  const library = textStyleLibrary || await loadTextStyleLibrary();
+  const stats = { updated: 0, unmatched: new Map() };
+  if (library.styles.length === 0) return stats;
+  const bySignature = new Map();
+  for (const style of library.styles) {
+    const signature = textStyleSignature(style.fontName, style.fontSize);
+    if (!bySignature.has(signature)) bySignature.set(signature, style);
+  }
+
+  const texts = [];
+  const walk = node => {
+    if (node.type === "TEXT") {
+      if (readData(node, PD_KIND) === "text") texts.push(node);
+      return;
+    }
+    if (node.type === "INSTANCE" || !("children" in node)) return;
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+
+  for (const text of texts) {
+    if (text.textStyleId) continue; // styled (by the spec or by the designer), or mixed
+    if (text.fontName === figma.mixed || typeof text.fontSize !== "number") continue;
+    const style = bySignature.get(textStyleSignature(text.fontName, text.fontSize));
+    if (style) {
+      if (await setTextStyle(text, style, `Text "${String(text.characters).slice(0, 30)}"`)) stats.updated++;
+    } else {
+      const combo = `${text.fontSize} ${text.fontName.style}`;
+      stats.unmatched.set(combo, (stats.unmatched.get(combo) || 0) + 1);
+    }
+  }
+  return stats;
+}
+
+function reportUnmatchedTextStyles(stats) {
+  if (!stats || stats.unmatched.size === 0) return;
+  const total = [...stats.unmatched.values()].reduce((sum, n) => sum + n, 0);
+  const combos = [...stats.unmatched].sort((a, b) => b[1] - a[1]).map(([combo, n]) => `${combo} ×${n}`).join(", ");
+  warn(`${total} text chưa khớp text style nào (cỡ/độ đậm): ${combos} — dùng "textStyle" hoặc đổi cỡ cho khớp thang của DS`);
+}
+
+async function describeTextStyles() {
+  const library = await loadTextStyleLibrary();
+  const result = {};
+  for (const style of library.styles) {
+    const lineHeight = style.lineHeight && style.lineHeight.unit === "PIXELS" ? style.lineHeight.value
+      : style.lineHeight && style.lineHeight.unit === "PERCENT" ? `${style.lineHeight.value}%` : "auto";
+    result[style.name] = {
+      name: style.name, id: style.id, key: style.key,
+      fontFamily: style.fontName.family, fontStyle: style.fontName.style, fontSize: style.fontSize, lineHeight
+    };
+  }
+  return result;
+}
+
+// ----------------------------------------------------------------------------
 // Component index (name → components across ALL pages) & UI Kit scanner
 // ----------------------------------------------------------------------------
 let componentIndex = null; // Map<lowercase name, [{ id, name, pageName, isPrivate }]>
@@ -648,9 +790,19 @@ function describeComponent(node, pageName) {
   }
   entry.exposedProps = props;
 
-  // Visible text layers an agent can write through "texts" (path → default text)
+  // Visible text layers an agent can write through "texts" (path → default text). For a set, every
+  // variant counts: the default one may have no text (Avatar "Image") while others do ("Initial" → "SM")
   if (sizeSource) {
-    const layers = describeTextLayers(sizeSource).filter(t => !t.hidden);
+    const sources = isSet ? [sizeSource].concat(node.children.filter(c => c !== sizeSource && c.type === "COMPONENT")) : [sizeSource];
+    const layers = [];
+    const seen = new Set();
+    for (const source of sources) {
+      for (const layer of describeTextLayers(source)) {
+        if (layer.hidden || seen.has(layer.path)) continue;
+        seen.add(layer.path);
+        layers.push(layer);
+      }
+    }
     if (layers.length > 0) {
       entry.texts = {};
       for (const layer of layers.slice(0, MAX_SCAN_TEXTS)) {
@@ -727,6 +879,13 @@ async function handleScanUiKit(options) {
         }
       }
     }
+  }
+
+  // Text styles of the file, so agents can name them offline ("textStyle": "Caption large/Medium")
+  try {
+    registry.textStyles = await describeTextStyles();
+  } catch (e) {
+    warn(`Không đọc được Text Styles: ${errorMessage(e)}`);
   }
 
   registry.metadata.totalFound = totalFound;
@@ -1493,6 +1652,11 @@ const PD_TEXTS = "a2f:texts";          // text layers (by path) the engine wrote
 const PD_RESIZED = "a2f:resized";      // the engine resized this instance away from its natural size
 const PD_SPEC = "a2f:spec";            // placeholder spec, so it can be read back and reused
 const PD_SCREEN = "a2f:screen";        // screen key of a managed screen frame
+const PD_TOGGLE = "a2f:toggle";        // { name, default }: layer visibility bound to a boolean property of its component
+const PD_TOGGLES = "a2f:toggles";      // on a component: boolean properties the engine created (names)
+const PD_TINT = "a2f:tint";            // on an instance: color the engine painted its vectors with (icons)
+const PD_SECTION_LAYOUT = "a2f:section"; // on a section screen: { padding, gap, direction } used to place new children
+const PD_NAME = "a2f:name";            // on an instance: layer name the engine gave it (text paths of a parent component)
 const SCREEN_INDEX = "a2f:screens";    // on figma.root: { [screenKey]: nodeId }
 
 function specKind(spec) {
@@ -1575,6 +1739,125 @@ function componentFamily(master) {
   return master.parent && master.parent.type === "COMPONENT_SET" ? master.parent : master;
 }
 
+// ----------------------------------------------------------------------------
+// Local components: containers with "component": true become main components; layers with
+// "toggle" get their visibility bound to a boolean property ("Cảnh báo: false" on an instance)
+// ----------------------------------------------------------------------------
+function toggleSpecOf(spec) {
+  const raw = spec && spec.toggle;
+  if (typeof raw === "string" && raw.trim()) return { name: raw.trim(), default: true };
+  if (raw && typeof raw === "object" && typeof raw.name === "string" && raw.name.trim()) {
+    return { name: raw.name.trim(), default: raw.default !== false };
+  }
+  return null;
+}
+
+function unbindVisibility(node) {
+  const refs = node.componentPropertyReferences;
+  if (refs && refs.visible) {
+    const rest = Object.assign({}, refs);
+    delete rest.visible;
+    trySet(node, "componentPropertyReferences", rest);
+  }
+  node.visible = true;
+}
+
+// Records the toggle on the node; syncToggles() binds it once its component is built
+function markToggle(node, spec) {
+  const toggle = toggleSpecOf(spec);
+  if (toggle) {
+    node.setPluginData(PD_TOGGLE, JSON.stringify(toggle));
+  } else if (readData(node, PD_TOGGLE)) {
+    // The toggle was removed from the spec: the layer is always shown again
+    unbindVisibility(node);
+    node.setPluginData(PD_TOGGLE, "");
+  }
+}
+
+function findBooleanProp(definitions, name) {
+  const wanted = name.toLowerCase();
+  return Object.keys(definitions).find(key => definitions[key].type === "BOOLEAN" && cleanPropName(key).toLowerCase() === wanted) || null;
+}
+
+// Layers of a component that carry a toggle (not inside instances or nested components)
+function toggledLayers(component) {
+  const found = [];
+  const walk = node => {
+    for (const child of node.children) {
+      if (readData(child, PD_TOGGLE)) found.push(child);
+      if ("children" in child && child.type !== "INSTANCE" && child.type !== "COMPONENT") walk(child);
+    }
+  };
+  walk(component);
+  return found;
+}
+
+function syncToggles(component, path) {
+  let definitions;
+  try {
+    definitions = component.componentPropertyDefinitions;
+  } catch (e) {
+    warn(`${path}: không đọc được properties của component — ${errorMessage(e)}`);
+    return;
+  }
+  const created = readJsonData(component, PD_TOGGLES);
+  const owned = new Set(Array.isArray(created) ? created : []);
+  const used = new Set();
+  for (const layer of toggledLayers(component)) {
+    let toggle;
+    try {
+      toggle = JSON.parse(readData(layer, PD_TOGGLE));
+    } catch (e) {
+      continue;
+    }
+    try {
+      let propKey = findBooleanProp(definitions, toggle.name);
+      if (!propKey) {
+        propKey = component.addComponentProperty(toggle.name, "BOOLEAN", toggle.default);
+        owned.add(toggle.name);
+        definitions = component.componentPropertyDefinitions;
+      } else if (owned.has(toggle.name) && definitions[propKey].defaultValue !== toggle.default) {
+        propKey = component.editComponentProperty(propKey, { defaultValue: toggle.default });
+        definitions = component.componentPropertyDefinitions;
+      }
+      layer.visible = toggle.default;
+      layer.componentPropertyReferences = Object.assign({}, layer.componentPropertyReferences, { visible: propKey });
+      used.add(toggle.name);
+    } catch (e) {
+      warn(`${path}: không tạo được toggle "${toggle.name}" cho "${layer.name}" — ${errorMessage(e)}`);
+    }
+  }
+  // Properties the engine created that no layer uses anymore; the designer's own ones stay
+  for (const name of owned) {
+    if (used.has(name)) continue;
+    const propKey = findBooleanProp(definitions, name);
+    if (propKey) {
+      try {
+        component.deleteComponentProperty(propKey);
+      } catch (e) {
+        warn(`${path}: không xoá được property "${name}" — ${errorMessage(e)}`);
+      }
+    }
+    owned.delete(name);
+  }
+  component.setPluginData(PD_TOGGLES, owned.size ? JSON.stringify([...owned]) : "");
+}
+
+// A main component (or a frame holding some) that instances still use must never be deleted
+async function hasLiveInstances(node) {
+  const components = node.type === "COMPONENT"
+    ? [node]
+    : ("findAllWithCriteria" in node ? node.findAllWithCriteria({ types: ["COMPONENT"] }) : []);
+  for (const component of components) {
+    try {
+      if ((await component.getInstancesAsync()).length > 0) return true;
+    } catch (e) {
+      return true; // unknown: keep it
+    }
+  }
+  return false;
+}
+
 function trySet(node, prop, value) {
   try {
     node[prop] = value;
@@ -1606,7 +1889,7 @@ async function findScreenByKey(key) {
   const index = readScreenIndex();
   if (index[key]) {
     const node = await getNodeByIdSafe(index[key]);
-    if (node && !node.removed && node.type === "FRAME" && screenKeyOf(node) === key) return node;
+    if (node && !node.removed && (node.type === "FRAME" || node.type === "SECTION") && screenKeyOf(node) === key) return node;
   }
   return topLevelFrames(figma.currentPage).find(frame => screenKeyOf(frame) === key) || null;
 }
@@ -1691,14 +1974,29 @@ function applyAutoLayout(frame, spec, direction, defaultGap) {
 // figma.createFrame() clips by default, which cuts the outside strokes / shadows of UI Kit cards
 // touching the frame's edges (padding 0). Layout frames let children draw outside them; only a
 // rounded container clips, so full-bleed children (a table in a card) keep its rounded corners.
+// cornerRadius: n, or [topLeft, topRight, bottomRight, bottomLeft] (bottom sheet: [16, 16, 0, 0])
+function cornerRadii(value) {
+  if (Array.isArray(value) && value.length === 4 && value.every(v => typeof v === "number" && isFinite(v) && v >= 0)) return value;
+  return null;
+}
+
 function defaultClipsContent(spec) {
-  return isPositiveNumber(spec.cornerRadius);
+  const radii = cornerRadii(spec.cornerRadius);
+  return radii ? radii.some(v => v > 0) : isPositiveNumber(spec.cornerRadius);
 }
 
 function applyFrameAppearance(frame, spec) {
   if (spec.bg) setFillColor(frame, spec.bg, "background");
   else frame.fills = [];
-  frame.cornerRadius = isPositiveNumber(spec.cornerRadius) ? spec.cornerRadius : 0;
+  const radii = cornerRadii(spec.cornerRadius);
+  if (radii) {
+    frame.topLeftRadius = radii[0];
+    frame.topRightRadius = radii[1];
+    frame.bottomRightRadius = radii[2];
+    frame.bottomLeftRadius = radii[3];
+  } else {
+    frame.cornerRadius = isPositiveNumber(spec.cornerRadius) ? spec.cornerRadius : 0;
+  }
   frame.clipsContent = typeof spec.clipsContent === "boolean" ? spec.clipsContent : defaultClipsContent(spec);
   if (spec.strokeColor) {
     setStrokeColor(frame, spec.strokeColor, "border");
@@ -1816,6 +2114,70 @@ async function configureInstance(instance, spec, master, label) {
   await applyTexts(instance, spec, label);
 }
 
+// A name on an instance makes the text paths of an enclosing component readable ("Company/Label")
+function applyInstanceName(instance, spec, family) {
+  const name = typeof spec.name === "string" ? spec.name.trim() : "";
+  if (name) {
+    instance.name = name;
+    instance.setPluginData(PD_NAME, name);
+  } else if (readData(instance, PD_NAME)) {
+    instance.name = family.name;
+    instance.setPluginData(PD_NAME, "");
+  }
+}
+
+// "tint": one color for every painted vector of an instance — recolors icons (strokes and fills)
+const TINT_TYPES = ["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE", "ELLIPSE", "RECTANGLE"];
+
+function tintableLayers(root) {
+  return root.findAll(n => TINT_TYPES.includes(n.type));
+}
+
+function paintedSolid(paints) {
+  return Array.isArray(paints) && paints.some(p => p.type === "SOLID" && p.visible !== false);
+}
+
+function tintPaints(paints, color) {
+  return paints.map(p => (p.type === "SOLID" ? { type: "SOLID", color, opacity: typeof p.opacity === "number" ? p.opacity : 1, visible: p.visible !== false } : p));
+}
+
+async function applyTint(instance, spec, label) {
+  const tint = typeof spec.tint === "string" && spec.tint.trim() ? spec.tint.trim() : "";
+  const previous = readData(instance, PD_TINT);
+  if (!tint && !previous) return;
+  if (tint) {
+    const paint = solidPaint(tint);
+    if (!paint) return warn(`${label}: tint ${JSON.stringify(tint)} không phải màu hex`);
+    for (const layer of tintableLayers(instance)) {
+      try {
+        if (paintedSolid(layer.fills)) layer.fills = tintPaints(layer.fills, paint.color);
+        if (paintedSolid(layer.strokes)) layer.strokes = tintPaints(layer.strokes, paint.color);
+      } catch (e) {
+        warn(`${label}: không đổi màu được "${layer.name}" — ${errorMessage(e)}`);
+      }
+    }
+    instance.setPluginData(PD_TINT, tint);
+    return;
+  }
+  // Tint removed from the spec: the vectors take the main component's paints back
+  let main = null;
+  try {
+    main = await instance.getMainComponentAsync();
+  } catch (e) {
+    main = null;
+  }
+  const originals = main ? tintableLayers(main) : [];
+  tintableLayers(instance).forEach((layer, i) => {
+    const original = originals[i];
+    if (!original) return;
+    try {
+      layer.fills = original.fills;
+      layer.strokes = original.strokes;
+    } catch (e) { /* locked layer: leave it */ }
+  });
+  instance.setPluginData(PD_TINT, "");
+}
+
 function styleText(text, spec) {
   text.fontName = { family: BASE_FONT_FAMILY, style: resolveFontStyle(spec.fontWeight || "Regular") };
   text.fontSize = isPositiveNumber(spec.fontSize) ? spec.fontSize : 14;
@@ -1837,7 +2199,9 @@ function createBuilder(options) {
     stats: { created: 0, updated: 0, removed: 0, kept: 0 },
     total: options.total || 0,
     prune: options.prune !== false,
-    absolute: Boolean(options.absolute)
+    absolute: Boolean(options.absolute),
+    componentDepth: 0, // > 0 while building the children of a main component
+    created: new Set() // nodes created by this render (a section places only these)
   };
 
   function queueFill(node, spec, stretchAxis) {
@@ -1869,8 +2233,16 @@ function createBuilder(options) {
     } else {
       node = figma.createText();
       ctx.stats.created++;
+      ctx.created.add(node);
+    }
+    // No style in the spec: the raw font/size below apply (a style left from an earlier render is detached)
+    if (!(typeof spec.textStyle === "string" && spec.textStyle.trim()) && typeof node.textStyleId === "string" && node.textStyleId) {
+      try {
+        await node.setTextStyleIdAsync("");
+      } catch (e) { /* detached below anyway */ }
     }
     styleText(node, spec);
+    await applyTextStyle(node, spec);
     markNode(node, key, "text");
     if (ctx.absolute) placeAt(node, spec);
     applyLeafSizing(node, spec, stretchAxis);
@@ -1904,10 +2276,13 @@ function createBuilder(options) {
       else {
         node = master.createInstance();
         ctx.stats.created++;
+        ctx.created.add(node);
       }
       markNode(node, key, "instance");
       node.setPluginData(PD_COMPONENT, family.id);
       await configureInstance(node, spec, master, label);
+      applyInstanceName(node, spec, family);
+      await applyTint(node, spec, label);
       ctx.counts.success++;
     } else {
       if (spec.isFallback !== true) {
@@ -1921,6 +2296,7 @@ function createBuilder(options) {
         node = createFallbackComponent(spec);
         node.setPluginData(PD_SPEC, stored);
         ctx.stats.created++;
+        ctx.created.add(node);
       }
       markNode(node, key, "placeholder");
       ctx.counts.fallback++;
@@ -1937,14 +2313,29 @@ function createBuilder(options) {
     if (type && !CONTAINER_TYPES.includes(type)) warn(`${path}: type "${spec.type}" không hỗ trợ → dựng như CONTAINER`);
     const horizontal = spec.direction ? spec.direction === "HORIZONTAL" : type === "ROW";
 
+    let wantsComponent = spec.component === true;
+    if (wantsComponent && ctx.componentDepth > 0) {
+      warn(`${path}: component không lồng được trong component khác → dựng như frame`);
+      wantsComponent = false;
+    }
+
     let frame;
-    if (current && current.type === "FRAME" && readData(current, PD_KIND) === "container") {
+    const reusable = current && readData(current, PD_KIND) === "container" && (current.type === "FRAME" || current.type === "COMPONENT");
+    if (reusable) {
       frame = current;
+      if (wantsComponent && current.type === "FRAME") {
+        // Same as "Create component" in Figma: keeps the layer's place and children
+        frame = figma.createComponentFromNode(current);
+      } else if (!wantsComponent && current.type === "COMPONENT") {
+        warn(`${path}: đã bỏ "component" nhưng layer này đang là main component → giữ nguyên (chuyển về frame bằng tay nếu cần)`);
+      }
       ctx.stats.updated++;
     } else {
-      frame = figma.createFrame();
+      frame = wantsComponent ? figma.createComponent() : figma.createFrame();
       ctx.stats.created++;
+      ctx.created.add(frame);
     }
+    const isComponent = frame.type === "COMPONENT";
     markNode(frame, key, "container");
     frame.name = spec.name || (horizontal ? "Row" : "Column");
     applyAutoLayout(frame, spec, horizontal ? "HORIZONTAL" : "VERTICAL", 16);
@@ -1953,17 +2344,30 @@ function createBuilder(options) {
 
     // PASS 1: build / update children FIRST (bottom-up), then size the frame safely
     if (!(options && options.keepChildren)) {
-      await reconcileChildren(frame, spec, spec.children, path, containerSizing(spec));
+      if (isComponent) ctx.componentDepth++;
+      try {
+        await reconcileChildren(frame, spec, spec.children, path, containerSizing(spec));
+      } finally {
+        if (isComponent) ctx.componentDepth--;
+      }
+      if (isComponent) syncToggles(frame, path);
     }
     applyInitialSizing(frame, sizingOf(spec), path);
     return frame;
   }
 
-  function reconcileNode(current, spec, key, path, stretchAxis, options) {
+  async function reconcileNode(current, spec, key, path, stretchAxis, options) {
     const kind = specKind(spec);
-    if (kind === "text") return reconcileText(current, spec, key, stretchAxis);
-    if (kind === "instance") return reconcileInstance(current, spec, key, stretchAxis);
-    return reconcileContainer(current, spec, key, path, stretchAxis, options);
+    let node;
+    if (kind === "text") node = await reconcileText(current, spec, key, stretchAxis);
+    else if (kind === "instance") node = await reconcileInstance(current, spec, key, stretchAxis);
+    else node = await reconcileContainer(current, spec, key, path, stretchAxis, options);
+    if (spec.toggle !== undefined && ctx.componentDepth === 0) {
+      warn(`${path}: "toggle" chỉ dùng cho layer nằm trong một component ("component": true) → bỏ qua`);
+    } else if (ctx.componentDepth > 0 || readData(node, PD_TOGGLE)) {
+      markToggle(node, ctx.componentDepth > 0 ? spec : {});
+    }
+    return node;
   }
 
   async function reconcileChildren(frame, parentSpec, children, path, parentSizing) {
@@ -1996,6 +2400,7 @@ function createBuilder(options) {
 
     const ordered = [];
     const replaced = [];
+    const specByNode = new Map();
     for (let i = 0; i < list.length; i++) {
       const childPath = `${path} > ${describeSpec(list[i], i)}`;
       if (!keys[i]) {
@@ -2007,6 +2412,7 @@ function createBuilder(options) {
         const node = await reconcileNode(current, list[i], keys[i], childPath, stretchAxis);
         if (current && node !== current) replaced.push(current);
         ordered.push(node);
+        specByNode.set(node, list[i]);
       } catch (e) {
         warn(`${childPath}: lỗi khi dựng — ${errorMessage(e)}`);
         if (current) ordered.push(current);
@@ -2020,16 +2426,27 @@ function createBuilder(options) {
       }
     }
     for (const node of toRemove) {
-      if (!node.removed) {
-        node.remove();
-        ctx.stats.removed++;
+      if (node.removed) continue;
+      if (await hasLiveInstances(node)) {
+        // Deleting it would break every instance: hand it over to the designer instead
+        node.setPluginData(PD_KEY, "");
+        node.setPluginData(PD_KIND, "");
+        ctx.stats.kept++;
+        warn(`${path}: giữ lại "${node.name}" vì component trong đó đang có instance — xoá tay khi không còn dùng`);
+        continue;
       }
+      node.remove();
+      ctx.stats.removed++;
     }
 
     // Managed children first, in spec order; hand-made layers keep their relative order after them
     ordered.forEach((node, index) => {
       if (frame.children[index] !== node) frame.insertChild(index, node);
     });
+    // "position": "ABSOLUTE" children float over the auto layout at x/y (a dim overlay over a screen)
+    if (!ctx.absolute && "layoutMode" in frame && frame.layoutMode !== "NONE") {
+      ordered.forEach(node => applyPositioning(node, specByNode.get(node), path));
+    }
 
     if (unmanaged.length > 0) {
       ctx.stats.kept += unmanaged.length;
@@ -2078,7 +2495,11 @@ function round2(value) {
 function solidHex(paints) {
   if (!Array.isArray(paints)) return undefined;
   const paint = paints.find(p => p.type === "SOLID" && p.visible !== false);
-  return paint ? rgbToHex(paint.color) : undefined;
+  if (!paint) return undefined;
+  const alpha = typeof paint.opacity === "number" && paint.opacity < 1
+    ? Math.round(paint.opacity * 255).toString(16).padStart(2, "0").toUpperCase()
+    : "";
+  return rgbToHex(paint.color) + alpha;
 }
 
 function compact(object) {
@@ -2086,6 +2507,12 @@ function compact(object) {
     if (object[key] === undefined) delete object[key];
   }
   return object;
+}
+
+function readCornerRadius(node) {
+  if (typeof node.cornerRadius === "number") return node.cornerRadius > 0 ? round2(node.cornerRadius) : undefined;
+  const radii = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"].map(k => round2(node[k] || 0));
+  return radii.some(v => v > 0) ? radii : undefined;
 }
 
 function readPadding(frame) {
@@ -2137,10 +2564,24 @@ function readInstanceProps(instance, family) {
 
 // options.shallow: containers without their children (used as the base of a partial update)
 async function serializeNode(node, parent, budget, options) {
-  if (node.visible === false) {
+  const toggle = readJsonData(node, PD_TOGGLE);
+  const hasToggle = typeof toggle.name === "string";
+  // A toggled layer hidden by default is still part of its component
+  if (node.visible === false && !hasToggle) {
     budget.hidden++;
     return null;
   }
+  const spec = await serializeNodeInner(node, parent, budget, options);
+  if (spec && hasToggle) spec.toggle = toggle.default === false ? { name: toggle.name, default: false } : toggle.name;
+  if (spec && node.layoutPositioning === "ABSOLUTE") {
+    spec.position = "ABSOLUTE";
+    spec.x = round2(node.x);
+    spec.y = round2(node.y);
+  }
+  return spec;
+}
+
+async function serializeNodeInner(node, parent, budget, options) {
   if (++budget.count > MAX_READ_NODES) {
     budget.truncated = true;
     return null;
@@ -2170,7 +2611,9 @@ async function serializeNode(node, parent, budget, options) {
       componentName: family.name,
       key,
       nodeId: family.id,
+      name: readData(node, PD_NAME) || undefined,
       properties: Object.keys(properties).length > 0 ? properties : undefined,
+      tint: readData(node, PD_TINT) || undefined,
       texts: readInstanceTexts(node, main),
       sizing: readSizing(node, parent, { width: main.width, height: main.height })
     });
@@ -2178,12 +2621,20 @@ async function serializeNode(node, parent, budget, options) {
 
   if (node.type === "TEXT") {
     const style = node.fontName && node.fontName !== figma.mixed ? node.fontName.style : undefined;
+    let textStyle;
+    if (typeof node.textStyleId === "string" && node.textStyleId) {
+      try {
+        const found = await figma.getStyleByIdAsync(node.textStyleId);
+        if (found) textStyle = found.name;
+      } catch (e) { /* style from a library that is not available */ }
+    }
     return compact({
       type: "TEXT",
       key,
       text: node.characters,
-      fontSize: typeof node.fontSize === "number" ? round2(node.fontSize) : undefined,
-      fontWeight: style && style !== "Regular" ? style : undefined,
+      textStyle,
+      fontSize: !textStyle && typeof node.fontSize === "number" ? round2(node.fontSize) : undefined,
+      fontWeight: !textStyle && style && style !== "Regular" ? style : undefined,
       color: solidHex(node.fills),
       textAlign: node.textAlignHorizontal && node.textAlignHorizontal !== "LEFT" ? node.textAlignHorizontal : undefined,
       sizing: readSizing(node, parent)
@@ -2199,12 +2650,13 @@ async function serializeNode(node, parent, budget, options) {
       type: horizontal ? "ROW" : "CONTAINER",
       key,
       name: node.name && node.name !== defaultName ? node.name : undefined,
+      component: node.type === "COMPONENT" ? true : undefined,
       gap: autoLayout && round2(node.itemSpacing) !== 16 ? round2(node.itemSpacing) : undefined,
       padding: autoLayout ? readPadding(node) : undefined,
       alignItems: autoLayout ? REVERSE_COUNTER_ALIGN[node.counterAxisAlignItems] : undefined,
       justifyContent: autoLayout ? REVERSE_PRIMARY_ALIGN[node.primaryAxisAlignItems] : undefined,
       bg: solidHex(node.fills),
-      cornerRadius: typeof node.cornerRadius === "number" && node.cornerRadius > 0 ? round2(node.cornerRadius) : undefined,
+      cornerRadius: readCornerRadius(node),
       strokeColor: solidHex(node.strokes),
       clipsContent: typeof node.clipsContent === "boolean" && node.clipsContent !== defaultClipsContent(node) ? node.clipsContent : undefined,
       sizing: readSizing(node, parent)
@@ -2232,13 +2684,32 @@ async function serializeScreen(root) {
     key,
     // Unmanaged frames are addressed by id; pushing the layout back adopts the frame
     targetNodeId: key ? undefined : root.id,
+    // Canvas position: only used when the screen is created, so new screens can be placed next to it
+    x: round2(root.x),
+    y: round2(root.y),
     width: round2(root.width),
-    height: round2(root.height),
+    height: "layoutMode" in root && root.layoutMode !== "NONE" && root.layoutSizingVertical === "HUG" ? "HUG" : round2(root.height),
     bg: solidHex(root.fills)
   });
 
   let layout;
-  if (!("layoutMode" in root) || root.layoutMode === "NONE") {
+  if (root.type === "SECTION") {
+    screen.type = "SECTION";
+    screen.height = round2(root.height);
+    const saved = readJsonData(root, PD_SECTION_LAYOUT);
+    const tree = compact({
+      type: "SCREEN",
+      direction: saved.direction === "HORIZONTAL" ? "HORIZONTAL" : "VERTICAL",
+      padding: saved.padding,
+      gap: saved.gap
+    });
+    tree.children = [];
+    for (const child of root.children) {
+      const spec = await serializeNode(child, root, budget);
+      if (spec) tree.children.push(spec);
+    }
+    layout = { version: "2.0", engine: "bottom-up-autolayout", screen, layout: tree };
+  } else if (!("layoutMode" in root) || root.layoutMode === "NONE") {
     screen.layoutMode = "NONE";
     const instances = [];
     for (const child of root.children) {
@@ -2291,6 +2762,7 @@ function topLevelFrames(page) {
   for (const node of page.children) {
     if (node.type === "FRAME") frames.push(node);
     else if (node.type === "SECTION") {
+      if (screenKeyOf(node)) frames.push(node); // a section screen (e.g. a board of components)
       for (const child of node.children) if (child.type === "FRAME") frames.push(child);
     }
   }
@@ -2334,6 +2806,89 @@ async function findTargetFrame(screen) {
   return { root: null, via: "new" };
 }
 
+// ----------------------------------------------------------------------------
+// Section screens ("screen": { "type": "SECTION" }): a Figma Section instead of an auto-layout
+// frame — the usual home of a board of main components. No auto layout inside: new children are
+// stacked with the layout's padding/gap, existing ones stay where the designer put them.
+// ----------------------------------------------------------------------------
+function wantsSectionRoot(payload) {
+  const screen = payload.screen || {};
+  return Boolean(payload.layout || payload.tree) && String(screen.type || "").toUpperCase() === "SECTION";
+}
+
+function resizeRoot(node, width, height) {
+  if (node.type === "SECTION") node.resizeWithoutConstraints(width, height);
+  else node.resize(width, height);
+}
+
+// FRAME ⇄ SECTION keeping every child (same nodes: main components keep their instances)
+function convertRoot(old, toSection) {
+  const next = toSection ? figma.createSection() : figma.createFrame();
+  const parent = old.parent;
+  if (parent && typeof parent.insertChild === "function") parent.insertChild(parent.children.indexOf(old), next);
+  next.name = old.name;
+  next.x = old.x;
+  next.y = old.y;
+  if (!toSection) next.fills = [];
+  resizeRoot(next, old.width, old.height);
+  for (const child of old.children.slice()) {
+    const x = child.x;
+    const y = child.y;
+    next.appendChild(child);
+    if (toSection) {
+      child.x = x;
+      child.y = y;
+    }
+  }
+  for (const key of [PD_SCREEN, PD_KIND]) {
+    const value = readData(old, key);
+    if (value) next.setPluginData(key, value);
+  }
+  old.remove();
+  return next;
+}
+
+function configureRootSection(section, payload, width) {
+  const tree = payload.layout || payload.tree || {};
+  section.setPluginData(PD_SECTION_LAYOUT, JSON.stringify({
+    padding: tree.padding !== undefined ? tree.padding : 24,
+    gap: typeof tree.gap === "number" ? tree.gap : 24,
+    direction: tree.direction === "HORIZONTAL" ? "HORIZONTAL" : "VERTICAL"
+  }));
+  if (section.width < width) resizeRoot(section, width, Math.max(section.height, 100));
+}
+
+// restack: every managed child is placed again in spec order and the section fits its content
+function layoutSection(section, created, restack) {
+  const saved = readJsonData(section, PD_SECTION_LAYOUT);
+  const padding = normalizePadding(saved.padding !== undefined ? saved.padding : 24);
+  const gap = typeof saved.gap === "number" ? saved.gap : 24;
+  const horizontal = saved.direction === "HORIZONTAL";
+  let cursor = horizontal ? padding[3] : padding[0];
+  const placed = [];
+  const overlaps = node => placed.some(other =>
+    node.x < other.x + other.width && other.x < node.x + node.width && node.y < other.y + other.height && other.y < node.y + node.height);
+  for (const child of section.children) {
+    if (!readData(child, PD_KEY)) continue; // hand-made layers stay where they are
+    // New children are stacked; existing ones keep the designer's position unless they sit on another one
+    if (restack || created.has(child) || overlaps(child)) {
+      child.x = horizontal ? cursor : padding[3];
+      child.y = horizontal ? padding[0] : cursor;
+    }
+    placed.push(child);
+    cursor = Math.max(cursor, (horizontal ? child.x + child.width : child.y + child.height) + gap);
+  }
+  // Grow around the content; never shrink what the designer enlarged
+  let right = 0;
+  let bottom = 0;
+  for (const child of section.children) {
+    right = Math.max(right, child.x + child.width);
+    bottom = Math.max(bottom, child.y + child.height);
+  }
+  if (restack) resizeRoot(section, right + padding[1], bottom + padding[2]);
+  else resizeRoot(section, Math.max(section.width, right + padding[1]), Math.max(section.height, bottom + padding[2]));
+}
+
 function configureRootFrame(frame, payload, isTree, width, height) {
   const screen = payload.screen || {};
   if (!isTree) {
@@ -2359,6 +2914,15 @@ function configureRootFrame(frame, payload, isTree, width, height) {
   if (frame.parent && frame.parent.type !== "PAGE" && "layoutMode" in frame.parent && frame.parent.layoutMode !== "NONE") {
     trySizing(frame, "FIXED", "FIXED");
   }
+  // "height": "HUG" — a scrolling mobile screen as tall as its content (set again after the build)
+  if (hugsHeight(screen)) {
+    if (horizontal) frame.counterAxisSizingMode = "AUTO";
+    else frame.primaryAxisSizingMode = "AUTO";
+  }
+}
+
+function hugsHeight(screen) {
+  return typeof (screen && screen.height) === "string" && screen.height.toUpperCase() === "HUG";
 }
 
 function placeNewFrame(frame, screen, width, height) {
@@ -2425,6 +2989,29 @@ function findNodeByKeyPath(root, target) {
   return { error: `key "${target}" có ở ${matches.length} chỗ (${matches.slice(0, 3).map(m => m.path).join(", ")}) — dùng đường dẫn đầy đủ` };
 }
 
+function isAbsoluteSpec(spec) {
+  return Boolean(spec) && String(spec.position || "").toUpperCase() === "ABSOLUTE";
+}
+
+function applyPositioning(node, spec, path) {
+  if (!spec || !("layoutPositioning" in node)) return;
+  if (isAbsoluteSpec(spec)) {
+    trySet(node, "layoutPositioning", "ABSOLUTE");
+    node.x = typeof spec.x === "number" ? spec.x : 0;
+    node.y = typeof spec.y === "number" ? spec.y : 0;
+  } else if (node.layoutPositioning === "ABSOLUTE") {
+    trySet(node, "layoutPositioning", "AUTO");
+  }
+}
+
+// Nearest main component above a node (below the screen frame), or null
+function componentAncestor(node, screen) {
+  for (let current = node.parent; current && current !== screen && current.type !== "PAGE"; current = current.parent) {
+    if (current.type === "COMPONENT") return current;
+  }
+  return null;
+}
+
 // Patch onto the node's current state: null removes a field, properties merge by name (case-insensitive)
 function mergeSpec(base, patch) {
   const result = JSON.parse(JSON.stringify(base));
@@ -2462,7 +3049,8 @@ async function handleUpdateNodes(payload, requestId) {
   if (!screen) throw new Error(`Không có màn hình với key "${payload.key}"`);
 
   await preloadBaseFonts();
-  const absolute = !("layoutMode" in screen) || screen.layoutMode === "NONE";
+  // v1 screens are absolute; a section screen keeps its children where they are (no x/y from the spec)
+  const absolute = screen.type !== "SECTION" && (!("layoutMode" in screen) || screen.layoutMode === "NONE");
   const builder = createBuilder({ total: payload.set.length, absolute });
   const touched = [];
   const notFound = [];
@@ -2489,16 +3077,27 @@ async function handleUpdateNodes(payload, requestId) {
     delete patch.key;
     const spec = mergeSpec(base, patch);
     const index = parent.children.indexOf(node);
+    const owner = componentAncestor(node, screen);
+    builder.ctx.componentDepth = owner ? 1 : 0;
     try {
       const updated = await builder.reconcileNode(node, spec, readData(node, PD_KEY), `update > ${entry.key}`, null, { keepChildren: true });
       if (updated !== node) {
         parent.insertChild(index, updated);
-        node.remove();
-        builder.ctx.stats.removed++;
+        if (await hasLiveInstances(node)) {
+          node.setPluginData(PD_KEY, "");
+          node.setPluginData(PD_KIND, "");
+          warn(`update > ${entry.key}: giữ lại "${node.name}" vì component trong đó đang có instance`);
+        } else {
+          node.remove();
+          builder.ctx.stats.removed++;
+        }
       }
+      if (owner) syncToggles(owner, `update > ${entry.key}`);
       touched.push(updated);
     } catch (e) {
       warn(`update > ${entry.key}: ${errorMessage(e)}`);
+    } finally {
+      builder.ctx.componentDepth = 0;
     }
   }
 
@@ -2510,6 +3109,14 @@ async function handleUpdateNodes(payload, requestId) {
       for (const node of touched) await linkColors(node);
     } catch (e) {
       warn(`Liên kết màu thất bại: ${errorMessage(e)}`);
+    }
+  }
+  if (payload.linkTextStyles !== false) {
+    try {
+      textStyleLibrary = null;
+      for (const node of touched) reportUnmatchedTextStyles(await linkTextStyles(node));
+    } catch (e) {
+      warn(`Liên kết text style thất bại: ${errorMessage(e)}`);
     }
   }
 
@@ -2546,8 +3153,404 @@ async function exportSnapshot(node, requestedScale) {
   throw new Error("Ảnh chụp màn hình quá lớn kể cả khi giảm scale");
 }
 
+
+// ----------------------------------------------------------------------------
+// PROTOTYPE LINKS: tap targets → other screens, text hyperlinks, flow starting points
+// ----------------------------------------------------------------------------
+const PD_LINK = "a2f:link"; // set on every node whose reactions this tool wrote (cleared on the next run)
+
+function isShownWithin(node, root) {
+  for (let current = node; current && current !== root; current = current.parent) {
+    if (current.visible === false) return false;
+  }
+  return true;
+}
+
+// "Layer/Sub" by layer name, or "text=Đăng" → the button (nearest instance) holding that text; only visible layers
+function findLayerBySpec(root, spec) {
+  let current = root;
+  const parts = String(spec).startsWith("text=") ? [String(spec)] : String(spec).split("/"); // texts may contain "/"
+  for (const part of parts) {
+    let found = null;
+    if (part.startsWith("text=")) {
+      const wanted = part.slice(5).trim();
+      const text = current.findAll(n => n.type === "TEXT" && n.characters.trim() === wanted && isShownWithin(n, current))[0];
+      if (text) {
+        found = text;
+        for (let p = text.parent; p && p !== current; p = p.parent) {
+          if (p.type === "INSTANCE") { found = p; break; }
+        }
+      }
+    } else {
+      found = current.findAll(n => n.name === part && isShownWithin(n, current))[0] || null;
+    }
+    if (!found) return null;
+    current = found;
+  }
+  return current;
+}
+
+function reactionFor(link, destination) {
+  const kind = String(link.trigger || "tap");
+  let trigger = { type: "ON_CLICK" };
+  if (kind.startsWith("delay")) trigger = { type: "AFTER_TIMEOUT", timeout: Number(kind.split(":")[1]) || 1 };
+  else if (kind === "drag") trigger = { type: "ON_DRAG" };
+  const action = link.action === "back"
+    ? { type: "BACK" }
+    : {
+      type: "NODE",
+      destinationId: destination.id,
+      navigation: "NAVIGATE",
+      transition: link.transition === "slide-up" ? { type: "MOVE_IN", direction: "BOTTOM", matchLayers: false, easing: { type: "EASE_OUT" }, duration: 0.3 } : null,
+      preserveScrollPosition: false
+    };
+  return { trigger, actions: [action] };
+}
+
+async function writeReactions(node, reactions) {
+  if (typeof node.setReactionsAsync === "function") await node.setReactionsAsync(reactions);
+  else node.reactions = reactions;
+}
+
+async function handleSetLinks(payload, requestId) {
+  assemblyWarnings = [];
+  const links = Array.isArray(payload.links) ? payload.links : [];
+  const frames = new Map();
+  const frameOf = async key => {
+    if (!frames.has(key)) frames.set(key, await findScreenByKey(String(key)));
+    return frames.get(key);
+  };
+
+  // Reset what an earlier run wrote (hand-made reactions on other nodes stay)
+  let cleared = 0;
+  if (payload.reset !== false) {
+    for (const key of Object.keys(readScreenIndex())) {
+      const frame = await frameOf(key);
+      if (!frame) continue;
+      for (const node of frame.findAll(n => n.getPluginData(PD_LINK) === "1")) {
+        await writeReactions(node, []);
+        node.setPluginData(PD_LINK, "");
+        cleared++;
+      }
+    }
+  }
+
+  const bySource = new Map();
+  let missing = 0;
+  for (const link of links) {
+    const from = await frameOf(link.screen);
+    const to = link.action === "back" ? from : await frameOf(link.to);
+    if (!from || !to) {
+      warn(`link ${link.screen} → ${link.to}: không có màn hình "${!from ? link.screen : link.to}"`);
+      missing++;
+      continue;
+    }
+    let source = from;
+    if (link.node) {
+      const found = findNodeByKeyPath(from, String(link.node));
+      if (found.error) { warn(`link ${link.screen}/${link.node}: ${found.error}`); missing++; continue; }
+      source = found.node;
+    }
+    if (link.layer) {
+      const layer = findLayerBySpec(source, link.layer);
+      if (!layer) { warn(`link ${link.screen}/${link.node || ""} layer "${link.layer}": không thấy layer đang hiện`); missing++; continue; }
+      source = layer;
+    }
+    if (!bySource.has(source.id)) bySource.set(source.id, { node: source, reactions: [] });
+    bySource.get(source.id).reactions.push(reactionFor(link, to));
+  }
+  let linked = 0;
+  for (const { node, reactions } of bySource.values()) {
+    try {
+      await writeReactions(node, reactions);
+      node.setPluginData(PD_LINK, "1");
+      linked += reactions.length;
+    } catch (e) {
+      warn(`Không gắn được tương tác lên "${node.name}": ${errorMessage(e)}`);
+    }
+  }
+
+  // Text hyperlinks (index tables): whole text → a screen
+  let hyperlinks = 0;
+  for (const entry of Array.isArray(payload.hyperlinks) ? payload.hyperlinks : []) {
+    const from = await frameOf(entry.screen);
+    const to = await frameOf(entry.to);
+    if (!from || !to) { warn(`hyperlink ${entry.screen} → ${entry.to}: thiếu màn hình`); continue; }
+    const found = findNodeByKeyPath(from, String(entry.node));
+    if (found.error || found.node.type !== "TEXT") { warn(`hyperlink ${entry.screen}/${entry.node}: không phải text hoặc không tìm thấy`); continue; }
+    try {
+      const text = found.node;
+      if (text.fontName !== figma.mixed) await figma.loadFontAsync(text.fontName);
+      text.setRangeHyperlink(0, text.characters.length, { type: "NODE", value: to.id });
+      hyperlinks++;
+    } catch (e) {
+      warn(`Không gắn được hyperlink lên "${entry.node}": ${errorMessage(e)}`);
+    }
+  }
+
+  // Flow starting points (per page)
+  let starts = 0;
+  const perPage = new Map();
+  for (const entry of Array.isArray(payload.starts) ? payload.starts : []) {
+    const frame = await frameOf(entry.screen);
+    if (!frame) { warn(`start ${entry.screen}: không có màn hình`); continue; }
+    const page = pageOf(frame);
+    if (!perPage.has(page)) perPage.set(page, []);
+    perPage.get(page).push({ nodeId: frame.id, name: String(entry.name || frame.name) });
+  }
+  for (const [page, list] of perPage) {
+    try {
+      page.flowStartingPoints = list;
+      starts += list.length;
+    } catch (e) {
+      warn(`Không đặt được điểm bắt đầu flow: ${errorMessage(e)}`);
+    }
+  }
+
+  postActionResult(requestId, "set-links", { links: linked, hyperlinks, starts, cleared, missing });
+}
+
+
+// Read-only description of any node (type, geometry, connector / text details): what an existing design piece is made of
+function describeAnyNode(node, depth) {
+  const info = { id: node.id, name: node.name, type: node.type, parentId: node.parent && node.parent.id };
+  for (const f of ["x", "y", "width", "height", "visible", "rotation", "opacity"]) if (f in node) info[f] = node[f];
+  if (node.type === "CONNECTOR") {
+    for (const f of ["connectorLineType", "connectorStartStrokeCap", "connectorEndStrokeCap", "strokeWeight", "strokeAlign", "dashPattern", "cornerRadius"]) {
+      try { info[f] = node[f]; } catch (e) { /* not on this node */ }
+    }
+    try { info.strokes = JSON.parse(JSON.stringify(node.strokes)); } catch (e) { /* none */ }
+    try { info.connectorStart = JSON.parse(JSON.stringify(node.connectorStart)); } catch (e) { /* none */ }
+    try { info.connectorEnd = JSON.parse(JSON.stringify(node.connectorEnd)); } catch (e) { /* none */ }
+    try { info.text = { characters: node.text.characters, fontName: node.text.fontName, fontSize: node.text.fontSize, fills: JSON.parse(JSON.stringify(node.text.fills)) }; } catch (e) { /* none */ }
+  }
+  if (node.type === "TEXT") info.characters = node.characters;
+  if (node.type === "INSTANCE") { try { info.main = node.mainComponent && node.mainComponent.name; } catch (e) { /* none */ } }
+  if (depth > 0 && "children" in node) info.children = node.children.map(c => describeAnyNode(c, depth - 1));
+  else if ("children" in node) info.childCount = node.children.length;
+  return info;
+}
+
+// ----------------------------------------------------------------------------
+// STATIC CONNECTORS: copies of a designer-made connector (style, arrow, label font) between the same nodes as the prototype links
+// ----------------------------------------------------------------------------
+const PD_CONNECTOR = "a2f:connector";
+
+function boxOf(node) {
+  return node.absoluteBoundingBox || { x: node.x, y: node.y, width: node.width, height: node.height };
+}
+
+// ---- Routing: a line never crosses a screen. Vertical runs stay in the gutters between columns (all rows share the same
+// columns), horizontal runs stay in the gaps above / below a row. Waypoints are tiny invisible rectangles; every stretch
+// between two stops is one elbow connector (only the last has the arrow head, the middle one carries the label).
+const ROUTE_GUTTER = 90;   // half of the gap between two screens
+const ROUTE_ABOVE = 35;    // first lane above a row
+const ROUTE_LANE = 14;
+
+function createRouter() {
+  const lanes = new Map();
+  const gutters = new Map();
+  return {
+    // Lowest free lane on a horizontal channel for the span [a, b]
+    lane(key, a, b) {
+      const list = lanes.get(key) || [];
+      lanes.set(key, list);
+      const lo = Math.min(a, b) - 12, hi = Math.max(a, b) + 12;
+      let n = 0;
+      while (list.some(seg => seg.n === n && seg.lo < hi && lo < seg.hi)) n++;
+      list.push({ n, lo, hi });
+      return Math.min(n, 4);
+    },
+    // Successive uses of the same gutter get 0, -14, +14, -28 … so vertical runs do not overlap
+    gutter(x) {
+      const key = Math.round(x);
+      const n = gutters.get(key) || 0;
+      gutters.set(key, n + 1);
+      const step = Math.ceil(n / 2) * ROUTE_LANE;
+      return n === 0 ? 0 : (n % 2 ? -step : step);
+    }
+  };
+}
+
+function rowBottomOf(frame) {
+  const page = pageOf(frame);
+  const y = boxOf(frame).y;
+  let bottom = 0;
+  for (const other of page.children) {
+    if (other.type !== "FRAME") continue;
+    const box = boxOf(other);
+    if (Math.abs(box.y - y) < 2) bottom = Math.max(bottom, box.y + box.height);
+  }
+  return bottom;
+}
+
+// stops: [{ node, out }, { x, y, in, out }, …, { node, in }]
+function planRoute(source, from, to, router) {
+  const f = boxOf(from), t = boxOf(to);
+  const sameRow = Math.abs(f.y - t.y) < 2;
+  const gap = t.x - (f.x + f.width);
+  if (sameRow && t.x > f.x && gap < 300) return [{ node: source, out: "RIGHT" }, { node: to, in: "LEFT" }]; // next screen: straight
+
+  if (sameRow && t.x < f.x && f.x - (t.x + t.width) < 300) return [{ node: source, out: "LEFT" }, { node: to, in: "RIGHT" }]; // previous screen: straight back
+
+  // Same column, other row: out to the right gutter and back in on the right of the target
+  if (!sameRow && Math.abs(t.x - f.x) < 10) return [{ node: source, out: "RIGHT" }, { node: to, in: "RIGHT" }];
+
+  const forward = t.x > f.x;
+  const xa = (forward ? f.x + f.width + ROUTE_GUTTER : f.x - ROUTE_GUTTER) + router.gutter(forward ? f.x + f.width : f.x);
+  const xb = (forward ? t.x - ROUTE_GUTTER : t.x + t.width + ROUTE_GUTTER) + router.gutter(forward ? t.x : t.x + t.width);
+  const below = !sameRow && t.y > f.y;
+  const laneKey = below ? `bottom:${Math.round(f.y)}` : `top:${Math.round(f.y)}`;
+  const n = router.lane(laneKey, xa, xb);
+  const y = below ? rowBottomOf(from) + 45 + n * ROUTE_LANE : f.y - ROUTE_ABOVE - n * ROUTE_LANE;
+  const goingDown = y > boxOf(source).y; // the first vertical run goes down when the channel is below the source
+  return [
+    { node: source, out: forward ? "RIGHT" : "LEFT" },
+    { x: xa, y, in: goingDown ? "TOP" : "BOTTOM", out: forward ? "RIGHT" : "LEFT" },
+    { x: xb, y, in: forward ? "LEFT" : "RIGHT", out: t.y > y ? "BOTTOM" : "TOP" },
+    { node: to, in: forward ? "LEFT" : "RIGHT" }
+  ];
+}
+
+async function handleSetConnectors(payload, requestId) {
+  assemblyWarnings = [];
+  if (payload.adopt) {
+    // Make an existing connector the template: not ours any more (reset keeps it), parked between two screens, named as a template
+    const node = await getNodeByIdSafe(String(payload.adopt));
+    if (!node || node.type !== "CONNECTOR") throw new Error(`"adopt" phải là id của một connector (nhận: ${payload.adopt})`);
+    const a = await findScreenByKey(String((payload.park || {}).screen || ""));
+    const b = await findScreenByKey(String((payload.park || {}).to || ""));
+    if (a && b) {
+      node.connectorStart = { endpointNodeId: a.id, magnet: "RIGHT" };
+      node.connectorEnd = { endpointNodeId: b.id, magnet: "LEFT" };
+    }
+    node.setPluginData(PD_CONNECTOR, "");
+    node.name = "Tap (mẫu dây nối — a2f nhân bản từ đây, đừng xoá)";
+    postActionResult(requestId, "set-connectors", { adopted: node.id, connectors: 0, cleared: 0, missing: 0 });
+    return;
+  }
+  const template = await getNodeByIdSafe(String(payload.template || ""));
+  if (!template || template.type !== "CONNECTOR") throw new Error(`"template" phải là id của một connector trong file (nhận: ${payload.template})`);
+  const frames = new Map();
+  const frameOf = async key => {
+    if (!frames.has(key)) frames.set(key, await findScreenByKey(String(key)));
+    return frames.get(key);
+  };
+
+  let cleared = 0;
+  if (payload.reset !== false) {
+    const pages = new Set([pageOf(template)]);
+    for (const key of Object.keys(readScreenIndex())) {
+      const frame = await frameOf(key);
+      if (frame) pages.add(pageOf(frame));
+    }
+    for (const page of pages) {
+      await loadPage(page);
+      for (const node of page.findAll(n => n.id !== template.id && ((n.type === "CONNECTOR" && (n.getPluginData(PD_CONNECTOR) === "1" || n.name.includes(" → "))) || (n.type === "RECTANGLE" && n.getPluginData(PD_CONNECTOR) === "wp")))) {
+        if (node.removed) continue; // taken away together with a waypoint it was attached to
+        try { node.remove(); cleared++; } catch (e) { /* already gone */ }
+      }
+    }
+  }
+
+  const textFont = template.text.fontName;
+  if (textFont !== figma.mixed) await figma.loadFontAsync(textFont);
+
+  // The Design editor can neither clone nor create a connector directly, but cloning a frame that holds one works:
+  // the template goes into a temporary frame, each arrow is a clone of that frame, and the template is put back after
+  const originalParent = template.parent;
+  const originalIndex = originalParent.children.indexOf(template);
+  const holder = figma.createFrame();
+  holder.name = "(a2f connector template)";
+  holder.fills = [];
+  let created = 0, missing = 0;
+  const router = createRouter();
+  try {
+    holder.appendChild(template);
+    for (const entry of Array.isArray(payload.connectors) ? payload.connectors : []) {
+      const from = await frameOf(entry.screen);
+      const to = await frameOf(entry.to);
+      if (!from || !to) { warn(`connector ${entry.screen} → ${entry.to}: thiếu màn hình`); missing++; continue; }
+      let source = from;
+      if (entry.node) {
+        const found = findNodeByKeyPath(from, String(entry.node));
+        if (found.error) { warn(`connector ${entry.screen}/${entry.node}: ${found.error}`); missing++; continue; }
+        source = found.node;
+      }
+      if (entry.layer) {
+        const layer = findLayerBySpec(source, entry.layer);
+        if (!layer) { warn(`connector ${entry.screen}/${entry.node || ""} layer "${entry.layer}": không thấy layer đang hiện`); missing++; continue; }
+        source = layer;
+      }
+      // Connectors cannot attach to a layer inside an instance: use the outermost instance holding it
+      for (let up = source.parent; up && up.type !== "PAGE"; up = up.parent) if (up.type === "INSTANCE") source = up;
+      const stops = planRoute(source, from, to, router);
+      const made = [];
+      try {
+        // Waypoints first (invisible 2×2 rectangles), then one connector per stretch
+        for (const stop of stops) {
+          if (stop.node) continue;
+          const dot = figma.createRectangle();
+          dot.resize(2, 2);
+          dot.x = stop.x - 1;
+          dot.y = stop.y - 1;
+          dot.fills = [];
+          dot.name = "(dây nối · điểm chuyển hướng)";
+          dot.setPluginData(PD_CONNECTOR, "wp");
+          originalParent.appendChild(dot);
+          stop.node = dot;
+          made.push(dot);
+        }
+        const label = String(entry.label || "Tap");
+        const middle = Math.floor((stops.length - 2) / 2);
+        for (let i = 0; i < stops.length - 1; i++) {
+          const copy = holder.clone();
+          const line = copy.children[0];
+          originalParent.appendChild(line);
+          made.push(line);
+          copy.remove();
+          const last = i === stops.length - 2;
+          line.name = `${label} · ${entry.screen} → ${entry.to}${stops.length > 2 ? ` (${i + 1}/${stops.length - 1})` : ""}`;
+          line.connectorStart = { endpointNodeId: stops[i].node.id, magnet: stops[i].out };
+          line.connectorEnd = { endpointNodeId: stops[i + 1].node.id, magnet: stops[i + 1].in };
+          if (!last) line.connectorEndStrokeCap = "NONE";
+          line.text.characters = i === middle ? label : "";
+          line.dashPattern = entry.dashed ? [8, 8] : [];
+          line.setPluginData(PD_CONNECTOR, "1");
+        }
+        created++;
+      } catch (e) {
+        warn(`Không nối được ${entry.screen} → ${entry.to}: ${errorMessage(e)}`);
+        for (const node of made) { try { node.remove(); } catch (err) { /* already gone */ } }
+        missing++;
+      }
+    }
+  } finally {
+    originalParent.insertChild(Math.min(originalIndex, originalParent.children.length), template);
+    holder.remove();
+  }
+  postActionResult(requestId, "set-connectors", { connectors: created, cleared, missing });
+}
+
 async function handleAction(payload, requestId) {
   const action = payload.action;
+
+  if (action === "set-connectors") {
+    await handleSetConnectors(payload, requestId);
+    return;
+  }
+
+  if (action === "inspect-node") {
+    const node = payload.targetNodeId ? await getNodeByIdSafe(String(payload.targetNodeId)) : figma.currentPage.selection[0];
+    if (!node) throw new Error("Không tìm thấy node (truyền targetNodeId hoặc chọn một node)");
+    postActionResult(requestId, action, { node: describeAnyNode(node, Number(payload.depth) || 2), page: (pageOf(node) || {}).name, editor: figma.editorType, api: { createConnector: typeof figma.createConnector, setBoundVariableForPaint: typeof (figma.variables && figma.variables.setBoundVariableForPaint), getVariableByIdAsync: typeof (figma.variables && figma.variables.getVariableByIdAsync) } });
+    return;
+  }
+
+  if (action === "set-links") {
+    await handleSetLinks(payload, requestId);
+    return;
+  }
 
   if (action === "list-screens") {
     postActionResult(requestId, action, { screens: await listScreens() });
@@ -2558,6 +3561,9 @@ async function handleAction(payload, requestId) {
     if (!payload.key) throw new Error('delete-screen cần "key"');
     const frame = await findScreenByKey(String(payload.key));
     if (!frame) throw new Error(`Không có màn hình với key "${payload.key}"`);
+    if (await hasLiveInstances(frame)) {
+      throw new Error(`"${frame.name}" chứa main component đang có instance ở màn khác — xoá sẽ làm hỏng các instance đó; xoá tay trong Figma nếu chắc chắn`);
+    }
     const deleted = describeScreen(frame, String(payload.key));
     frame.remove();
     const index = readScreenIndex();
@@ -2617,6 +3623,7 @@ async function handleAction(payload, requestId) {
 async function handleAssembleLayout(payload) {
   assemblyWarnings = [];
   colorHints.clear();
+  textStyleLibrary = null; // styles may have changed in Figma since the last render
   const requestId = payload && typeof payload === "object" ? payload.requestId : undefined;
   let createdRoot = null;
   let staging = null;
@@ -2641,11 +3648,28 @@ async function handleAssembleLayout(payload) {
     let root;
     let ctx;
 
+    const asSection = wantsSectionRoot(payload);
+
     if (!target.root) {
-      root = createdRoot = figma.createFrame();
-      root.fills = [];
+      root = createdRoot = asSection ? figma.createSection() : figma.createFrame();
+      if (asSection) {
+        resizeRoot(root, width, 100);
+        configureRootSection(root, payload, width);
+      } else {
+        root.fills = [];
+      }
       placeNewFrame(root, screen, width, height);
-      configureRootFrame(root, payload, isTree, width, height);
+      if (!asSection) configureRootFrame(root, payload, isTree, width, height);
+      ctx = await buildInto(root, payload, isTree);
+    } else if (asSection || (target.root.type === "SECTION" && screenKeyOf(target.root))) {
+      // Section screen, or a section screen going back to a frame: children move, nothing is rebuilt
+      root = target.root;
+      if (asSection !== (root.type === "SECTION")) {
+        root = convertRoot(root, asSection);
+        warn(`"${root.name}" đã chuyển từ ${asSection ? "frame sang section" : "section sang frame"} — giữ nguyên các layer bên trong`);
+      }
+      if (asSection) configureRootSection(root, payload, width);
+      else configureRootFrame(root, payload, isTree, width, height);
       ctx = await buildInto(root, payload, isTree);
     } else if (!screenKeyOf(target.root)) {
       // A frame this engine did not create: build aside first, then replace its content once
@@ -2674,10 +3698,17 @@ async function handleAssembleLayout(payload) {
       ctx = await buildInto(root, payload, isTree);
     }
 
+    if (root.type === "SECTION") layoutSection(root, ctx.created, screen.restack === true);
+
     const requestedKey = typeof screen.key === "string" && screen.key.trim() ? screen.key.trim() : "";
     const screenKey = requestedKey || screenKeyOf(root) || await uniqueScreenKey(slugKey(screen.name || root.name), root);
     registerScreen(root, screenKey);
     root.name = screen.name || (target.root ? root.name : "Assembled Screen");
+    // Opt-in: move an existing screen to screen.x / screen.y (by default only new frames are placed, the designer's layout is kept)
+    if (target.root && screen.reposition === true && typeof screen.x === "number" && typeof screen.y === "number") {
+      root.x = screen.x;
+      root.y = screen.y;
+    }
     setFillColor(root, screen.bg || DEFAULT_SCREEN_BG, "background");
     createdRoot = null;
 
@@ -2689,6 +3720,18 @@ async function handleAssembleLayout(payload) {
         linkedColors = (await linkColors(root)).updated;
       } catch (e) {
         warn(`Liên kết màu thất bại: ${errorMessage(e)}`);
+      }
+    }
+
+    // Raw texts with the exact font/weight/size of a Text Style get that style
+    let linkedTextStyles = 0;
+    if (screen.linkTextStyles !== false && payload.linkTextStyles !== false) {
+      try {
+        const textStats = await linkTextStyles(root);
+        linkedTextStyles = textStats.updated;
+        reportUnmatchedTextStyles(textStats);
+      } catch (e) {
+        warn(`Liên kết text style thất bại: ${errorMessage(e)}`);
       }
     }
 
@@ -2707,6 +3750,7 @@ async function handleAssembleLayout(payload) {
       fallbackCount: ctx.counts.fallback,
       changes: ctx.stats,
       linkedColors,
+      linkedTextStyles,
       warnings: assemblyWarnings.slice()
     });
   } catch (error) {

@@ -63,7 +63,21 @@ class MockNode {
     this._sizingH = "FIXED";
     this._sizingV = "FIXED";
     this._pluginData = new Map();
+    this._refs = null;
     mock.nodes.set(this.id, this);
+  }
+
+  // Only layers inside a main component can be bound to its properties
+  get componentPropertyReferences() { return this._refs; }
+  set componentPropertyReferences(value) {
+    let owner = this.parent;
+    while (owner && owner.type !== "COMPONENT") owner = owner.parent;
+    if (!owner) throw new Error("componentPropertyReferences can only be set on nodes inside a component");
+    for (const [field, key] of Object.entries(value || {})) {
+      if (!["visible", "characters", "mainComponent"].includes(field)) throw new Error(`Invalid reference field ${field}`);
+      if (!(key in (owner._definitions || {}))) throw new Error(`Component property '${key}' does not exist`);
+    }
+    this._refs = value && Object.keys(value).length ? { ...value } : null;
   }
 
   getPluginData(key) { return this._pluginData.get(key) ?? ""; }
@@ -133,6 +147,25 @@ class MockText extends MockNode {
     this.textAlignHorizontal = "LEFT";
     this.textAutoResize = "WIDTH_AND_HEIGHT";
     this.hasMissingFont = false;
+    this._textStyleId = "";
+    this.lineHeight = { unit: "AUTO" };
+  }
+
+  // Like Figma: a Text Style drives font, size and line height; editing one of them detaches it
+  get textStyleId() { return this._textStyleId; }
+  set textStyleId(_) { throw dynamicPageError("textStyleId setter"); }
+  async setTextStyleIdAsync(id) {
+    if (id === "") {
+      this._textStyleId = "";
+      return;
+    }
+    const style = this._mock.textStyles.find(st => st.id === id);
+    if (!style) throw new Error(`Style '${id}' does not exist`);
+    this._assertFontLoaded(style.fontName);
+    this._fontName = { ...style.fontName };
+    this._fontSize = style.fontSize;
+    this.lineHeight = { ...style.lineHeight };
+    this._textStyleId = id;
   }
 
   _assertFontLoaded(font = this._fontName) {
@@ -145,12 +178,14 @@ class MockText extends MockNode {
   set fontName(value) {
     this._assertFontLoaded(value);
     this._fontName = { ...value };
+    this._textStyleId = "";
   }
   get fontSize() { return this._fontSize; }
   set fontSize(value) {
     this._assertFontLoaded();
     if (!(value > 0)) throw new Error(`Invalid font size ${value}`);
     this._fontSize = value;
+    this._textStyleId = "";
   }
   get characters() { return this._characters; }
   set characters(value) {
@@ -229,6 +264,13 @@ class MockContainer extends MockNode {
   findAllWithCriteria({ types }) {
     return this.findAll(node => types.includes(node.type));
   }
+
+  resizeWithoutConstraints(width, height) {
+    if (this.type !== "SECTION") throw new Error("resizeWithoutConstraints is only mocked for sections");
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0.01 || height < 0.01) throw new Error(`Invalid size ${width}x${height}`);
+    this.width = width;
+    this.height = height;
+  }
 }
 
 class MockFrame extends MockContainer {
@@ -243,12 +285,36 @@ class MockFrame extends MockContainer {
     this._primaryAlign = "MIN";
     this._counterAlign = "MIN";
     this.clipsContent = true;
+    this.topLeftRadius = 0;
+    this.topRightRadius = 0;
+    this.bottomRightRadius = 0;
+    this.bottomLeftRadius = 0;
+    this._positioning = "AUTO";
     this.key = props.key;
     this._definitions = props.definitions;
     this._variantProperties = props.variantProperties;
   }
 
   _isAutoLayout() { return this._layoutMode !== "NONE"; }
+
+  // Like Figma: one number while the four corners agree, figma.mixed otherwise
+  get cornerRadius() {
+    const radii = [this.topLeftRadius, this.topRightRadius, this.bottomRightRadius, this.bottomLeftRadius];
+    return radii.every(v => v === radii[0]) ? radii[0] : MIXED;
+  }
+  set cornerRadius(value) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error(`Invalid cornerRadius ${String(value)}`);
+    this.topLeftRadius = this.topRightRadius = this.bottomRightRadius = this.bottomLeftRadius = value;
+  }
+
+  get layoutPositioning() { return this._positioning; }
+  set layoutPositioning(value) {
+    if (!["AUTO", "ABSOLUTE"].includes(value)) throw new Error(`Invalid layoutPositioning ${value}`);
+    if (value === "ABSOLUTE" && !(this.parent && this.parent._isAutoLayout && this.parent._isAutoLayout())) {
+      throw new Error("ABSOLUTE positioning requires an auto-layout parent");
+    }
+    this._positioning = value;
+  }
 
   get layoutMode() { return this._layoutMode; }
   set layoutMode(value) {
@@ -316,12 +382,42 @@ class MockFrame extends MockContainer {
     return bytes;
   }
 
+  _assertPropertyOwner() {
+    if (this.type === "COMPONENT" && this.parent && this.parent.type === "COMPONENT_SET") throw new Error("Add properties on the component set");
+    if (this.type !== "COMPONENT" && this.type !== "COMPONENT_SET") throw new Error("Not a component");
+    this._definitions = this._definitions || {};
+  }
+  addComponentProperty(name, type, defaultValue) {
+    this._assertPropertyOwner();
+    if (type === "BOOLEAN" && typeof defaultValue !== "boolean") throw new Error("BOOLEAN property needs a boolean default");
+    const key = `${name}#${this._mock.nextId()}`;
+    this._definitions[key] = { type, defaultValue };
+    return key;
+  }
+  editComponentProperty(key, value) {
+    this._assertPropertyOwner();
+    if (!this._definitions[key]) throw new Error(`Component property '${key}' does not exist`);
+    this._definitions[key] = { ...this._definitions[key], ...(value.defaultValue !== undefined ? { defaultValue: value.defaultValue } : {}) };
+    return key;
+  }
+  deleteComponentProperty(key) {
+    this._assertPropertyOwner();
+    if (!this._definitions[key]) throw new Error(`Component property '${key}' does not exist`);
+    delete this._definitions[key];
+    walkTree(this, node => { if (node._refs && node._refs.visible === key) node._refs = null; });
+  }
+  async getInstancesAsync() {
+    if (this.type !== "COMPONENT") throw new Error("getInstancesAsync can only be called on a COMPONENT");
+    return this._mock.instances.filter(i => i._mainComponent === this && !i.removed);
+  }
+
   createInstance() {
     if (this.type !== "COMPONENT") throw new Error("createInstance can only be called on a COMPONENT");
     const instance = new MockFrame(this._mock, "INSTANCE", { name: this.name, width: this.width, height: this.height, layoutMode: this._layoutMode, fills: this._fills });
     instance._mainComponent = this;
     instance._props = this._mock.instancePropsFor(this);
     for (const child of this._children) instance._attach(cloneNode(this._mock, child));
+    this._mock.instances.push(instance);
     this._mock.currentPage._attach(instance);
     return instance;
   }
@@ -357,6 +453,9 @@ class MockFrame extends MockContainer {
       this._props[key].value = value;
       if (this._props[key].type === "TEXT") {
         for (const text of this.findAll(n => n.type === "TEXT" && n._propRef === key)) text._characters = value;
+      }
+      if (this._props[key].type === "BOOLEAN") {
+        for (const layer of this.findAll(n => n._refs && n._refs.visible === key)) layer.visible = value;
       }
     }
   }
@@ -417,7 +516,13 @@ function cloneNode(mock, source) {
     copy = new MockNode(mock, source.type, { name: source.name, width: source.width, height: source.height, fills: source._fills });
   }
   copy.visible = source.visible;
+  copy._refs = source._refs ? { ...source._refs } : null;
   return copy;
+}
+
+function walkTree(node, visit) {
+  visit(node);
+  for (const child of node._children || []) walkTree(child, visit);
 }
 
 const hex = value => {
@@ -436,7 +541,9 @@ export function createFigmaMock(options = {}) {
     variables: [],
     collections: [],
     paintStyles: [],
+    textStyles: [],
     libraryComponents: new Map(),
+    instances: [],
     nextId: () => `${900 + counter}:${counter++}`
   };
 
@@ -479,6 +586,15 @@ export function createFigmaMock(options = {}) {
     },
     getLocalPaintStyles() { throw dynamicPageError("figma.getLocalPaintStyles"); },
     async getLocalPaintStylesAsync() { return mock.paintStyles.slice(); },
+    getLocalTextStyles() { throw dynamicPageError("figma.getLocalTextStyles"); },
+    async getLocalTextStylesAsync() { return mock.textStyles.filter(st => !st._remote); },
+    getStyleById() { throw dynamicPageError("figma.getStyleById"); },
+    async getStyleByIdAsync(id) { return mock.textStyles.find(st => st.id === id) || null; },
+    async importStyleByKeyAsync(key) {
+      const style = mock.textStyles.find(st => st.key === key);
+      if (!style) throw new Error(`Failed to import style with key "${key}"`);
+      return style;
+    },
     variables: {
       getLocalVariables() { throw dynamicPageError("figma.variables.getLocalVariables"); },
       async getLocalVariablesAsync(type) { return mock.variables.filter(v => !type || v.resolvedType === type); },
@@ -502,6 +618,28 @@ export function createFigmaMock(options = {}) {
       const frame = new MockFrame(mock, "FRAME", { name: "Frame" });
       mock.currentPage._attach(frame);
       return frame;
+    },
+    createSection() {
+      const section = new MockContainer(mock, "SECTION", { name: "Section" });
+      mock.currentPage._attach(section);
+      return section;
+    },
+    createComponent() {
+      const component = new MockFrame(mock, "COMPONENT", { name: "Component", key: `local-key-${counter}`, definitions: {} });
+      mock.currentPage._attach(component);
+      return component;
+    },
+    // Like Figma: a new node (new id) in the same place, with the same children; the old one is removed
+    createComponentFromNode(node) {
+      if (!(node instanceof MockFrame) || node.type !== "FRAME") throw new Error("createComponentFromNode expects a FRAME");
+      const component = new MockFrame(mock, "COMPONENT", { name: node.name, width: node.width, height: node.height, layoutMode: node._layoutMode, fills: node._fills, key: `local-key-${counter}`, definitions: {} });
+      for (const prop of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "_itemSpacing", "_primaryAlign", "_counterAlign", "clipsContent", "cornerRadius", "_sizingH", "_sizingV", "x", "y"]) component[prop] = node[prop];
+      const parent = node.parent;
+      const index = parent ? parent._children.indexOf(node) : -1;
+      for (const child of node._children.slice()) component._attach(child);
+      if (parent) parent.insertChild(index, component);
+      node.remove();
+      return component;
     },
     createText() {
       const text = new MockText(mock, { name: "Text" });
@@ -611,6 +749,18 @@ export function createFigmaMock(options = {}) {
     };
     mock.variables.push(variable);
     return variable;
+  };
+
+  // Text style "Caption large/Medium" → Inter Medium 14/20; remote = only reachable by key (library)
+  mock.addTextStyle = ({ name, family = "Inter", style = "Regular", size, lineHeight, remote = false }) => {
+    const textStyle = {
+      id: `S:${counter++}`, key: `style-key-${counter}`, type: "TEXT", name,
+      fontName: { family, style }, fontSize: size,
+      lineHeight: lineHeight ? { unit: "PIXELS", value: lineHeight } : { unit: "AUTO" },
+      letterSpacing: { unit: "PERCENT", value: 0 }, _remote: remote
+    };
+    mock.textStyles.push(textStyle);
+    return textStyle;
   };
 
   mock.lastMessage = type => mock.messages.filter(m => m.type === type).pop();

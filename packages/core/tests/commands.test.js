@@ -96,3 +96,28 @@ test("text.<layer> in a tag becomes texts; search shows each component's text la
   const withTexts = { components: { "Page header": { name: "Page header", id: "1:1", texts: { Title: "Table header", Caption: "Caption" }, moreTexts: 3 } } };
   assert.deepEqual(searchComponents(withTexts, "page header").results, ['- Page header (Texts: [Title="Table header", Caption="Caption", +3])']);
 });
+
+test('"@layout" overrides the root layout (mobile screens: no padding, no gap)', () => {
+  const layout = { version: "2.0", screen: { name: "S" }, layout: { type: "SCREEN", padding: [32, 40, 32, 40], gap: 16, children: [{ type: "TEXT", text: "a" }] } };
+  const { layout: result, errors } = applyOverrides(layout, { "@layout": { padding: 0, gap: 0 }, "@screen": { width: 393, height: "HUG" } });
+  assert.deepEqual(errors, []);
+  assert.equal(result.layout.padding, 0);
+  assert.equal(result.layout.gap, 0);
+  assert.equal(result.screen.height, "HUG");
+  assert.equal(result.layout.children.length, 1);
+  assert.match(applyOverrides(layout, { "@layout": { children: [] } }).errors[0], /children/);
+});
+
+test("withTextStyleKeys adds the registry key of each named text style and reports unknown names", async () => {
+  const { withTextStyleKeys } = await import("../commands.js");
+  const registry = { components: {}, textStyles: { "Caption large/Medium": { name: "Caption large/Medium", key: "k-cap", fontFamily: "Inter", fontStyle: "Medium", fontSize: 14, lineHeight: 20 } } };
+  const layout = { version: "2.0", screen: { name: "S" }, layout: { type: "SCREEN", children: [
+    { type: "TEXT", text: "a", textStyle: "caption large/medium" },
+    { type: "CONTAINER", children: [{ type: "TEXT", text: "b", textStyle: "Body/Huge" }, { type: "TEXT", text: "c", textStyle: "Body/Huge" }] }
+  ] } };
+  const { layout: result, warnings } = withTextStyleKeys(layout, registry);
+  assert.equal(result.layout.children[0].textStyleKey, "k-cap");
+  assert.equal(layout.layout.children[0].textStyleKey, undefined, "input untouched");
+  assert.deepEqual(warnings, ['text style "Body/Huge" ×2 không có trong registry (xem `a2f styles`)']);
+  assert.deepEqual(withTextStyleKeys(layout, { components: {} }).warnings, [], "no text styles in the registry → nothing to check");
+});
