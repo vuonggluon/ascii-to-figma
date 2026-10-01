@@ -133,6 +133,16 @@ function validateContainerProps(spec, path, report) {
   }
   validateColor(spec.bg, `${path}.bg`, report);
   validateColor(spec.strokeColor, `${path}.strokeColor`, report);
+  if (spec.shadow !== undefined) {
+    if (!isObject(spec.shadow)) report.error(`${path}.shadow phải là {x, y, blur, spread?, color}`);
+    else {
+      for (const field of ["x", "y", "blur", "spread"]) {
+        if (spec.shadow[field] !== undefined && !Number.isFinite(spec.shadow[field])) report.error(`${path}.shadow.${field} phải là số`);
+      }
+      validateColor(spec.shadow.color, `${path}.shadow.color`, report);
+      if (spec.shadow.color === undefined) report.error(`${path}.shadow cần "color" (#RRGGBB hoặc #RRGGBBAA)`);
+    }
+  }
   if (spec.clipsContent !== undefined && typeof spec.clipsContent !== "boolean") {
     report.error(`${path}.clipsContent phải là true/false`);
   }

@@ -2047,6 +2047,12 @@ function applyFrameAppearance(frame, spec) {
   } else {
     frame.strokes = [];
   }
+  // shadow: { x, y, blur, spread?, color: "#RRGGBBAA" } → one drop shadow (a selected segment, a floating toast)
+  const shadow = spec.shadow && typeof spec.shadow === "object" ? spec.shadow : null;
+  const shadowColor = shadow ? hexToRgb(shadow.color) : null;
+  frame.effects = shadowColor
+    ? [{ type: "DROP_SHADOW", color: { r: shadowColor.r, g: shadowColor.g, b: shadowColor.b, a: typeof shadowColor.a === "number" ? shadowColor.a : 1 }, offset: { x: Number(shadow.x) || 0, y: Number(shadow.y) || 0 }, radius: Math.max(0, Number(shadow.blur) || 0), spread: Number(shadow.spread) || 0, visible: true, blendMode: "NORMAL" }]
+    : [];
 }
 
 function sizingOf(spec) {
