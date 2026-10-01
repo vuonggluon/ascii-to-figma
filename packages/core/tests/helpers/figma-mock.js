@@ -642,6 +642,9 @@ export function createFigmaMock(options = {}) {
       node.remove();
       return component;
     },
+    async listAvailableFontsAsync() {
+      return [...mock.availableFonts].map(key => { const [family, style] = key.split("::"); return { fontName: { family, style } }; });
+    },
     createText() {
       const text = new MockText(mock, { name: "Text" });
       mock.currentPage._attach(text);

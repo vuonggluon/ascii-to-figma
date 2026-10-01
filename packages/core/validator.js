@@ -12,7 +12,7 @@ const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME"
 const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
 const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
 const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
-const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors"]);
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors", "read-tokens"]);
 const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const NODE_ID = /^\d+:\d+$/;
 const MAX_DEPTH = 40;
@@ -394,6 +394,12 @@ export function validateLayout(payload) {
     if (payload.action === "delete-screen" && payload.key === undefined) report.error(`delete-screen cần "key"`);
     if (payload.action === "list-texts" && (payload.key === undefined || typeof payload.node !== "string" || !payload.node)) {
       report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
+    }
+    if (payload.action === "read-tokens") {
+      if (payload.pages !== undefined && !(Array.isArray(payload.pages) && payload.pages.every(p => typeof p === "string" && p))) {
+        report.error(`pages phải là mảng tên trang (chuỗi)`);
+      }
+      if (payload.survey !== undefined && typeof payload.survey !== "boolean") report.error(`survey phải là true/false`);
     }
     if (payload.action === "update-nodes") validateUpdateSet(payload, report);
     if (payload.action === "set-links") validateLinks(payload, report);

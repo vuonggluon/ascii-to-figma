@@ -394,6 +394,9 @@
           showBanner(`🔤 Đã đọc ${msg.texts.length} text layer của "${msg.node}".`, true);
         } else if (msg.action === 'snapshot') {
           showBanner(`📸 Đã chụp "${msg.screenName}" (${msg.width}×${msg.height}) gửi cho Agent.`, true);
+        } else if (msg.action === 'read-tokens') {
+          const t = msg.tokens || {};
+          showBanner(`🎛️ Đã đọc token của "${t.file}": ${(t.variables || []).length} Variable, ${(t.textStyles || []).length} Text Style, ${(t.paintStyles || []).length} Paint Style, ${(t.effectStyles || []).length} Effect Style.`, true);
         } else if (msg.action === 'read-screen') {
           showBanner(`📥 Đã đọc "${msg.screenName}" thành layout JSON cho Agent.`, true);
         } else {

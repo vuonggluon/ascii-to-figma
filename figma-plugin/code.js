@@ -3575,8 +3575,234 @@ async function handleSetConnectors(payload, requestId) {
   postActionResult(requestId, "set-connectors", { connectors: created, cleared, missing });
 }
 
+// ----------------------------------------------------------------------------
+// Design tokens of the open file (`a2f tokens`): Variables with every mode, Paint / Text / Effect / Grid
+// Styles, and a survey of what the pages really use (colors, radii, spacing, shadows, type) for files
+// whose Design System is drawn as swatches instead of being defined as Variables
+// ----------------------------------------------------------------------------
+const SURVEY_NODE_CAP = 15000;
+
+function hexAlpha(color, opacity) {
+  const alpha = Math.round((typeof color.a === "number" ? color.a : 1) * (typeof opacity === "number" ? opacity : 1) * 255);
+  return rgbToHex(color) + (alpha < 255 ? alpha.toString(16).padStart(2, "0").toUpperCase() : "");
+}
+
+function unitText(value) {
+  if (!value || value.unit === "AUTO") return "auto";
+  return value.unit === "PERCENT" ? `${round2(value.value)}%` : `${round2(value.value)}px`;
+}
+
+async function readVariableTokens(tokens) {
+  if (!figma.variables || typeof figma.variables.getLocalVariablesAsync !== "function") {
+    warn("Figma này không cho plugin đọc Variables");
+    return new Map();
+  }
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
+  const variables = await figma.variables.getLocalVariablesAsync();
+  const byId = new Map(variables.map(v => [v.id, v]));
+  const collectionById = new Map(collections.map(c => [c.id, c]));
+  const modeName = (collection, modeId) => ((collection && collection.modes.find(m => m.modeId === modeId)) || {}).name || modeId;
+
+  // Follows aliases to the final value; the mode is kept while the target has it, else the target's first mode
+  async function resolve(raw, modeId) {
+    let current = raw;
+    let mode = modeId;
+    let via = null;
+    for (let hops = 0; hops < 10 && isAlias(current); hops++) {
+      let target = byId.get(current.id);
+      if (!target) {
+        try { target = await figma.variables.getVariableByIdAsync(current.id); } catch (e) { target = null; }
+      }
+      if (!target) return { value: null, alias: via };
+      via = via || target.name;
+      if (target.valuesByMode[mode] === undefined) mode = Object.keys(target.valuesByMode)[0];
+      current = target.valuesByMode[mode];
+    }
+    return { value: current && typeof current.r === "number" ? hexAlpha(current) : current, alias: via };
+  }
+
+  for (const c of collections) {
+    tokens.collections.push({ name: c.name, modes: c.modes.map(m => m.name), defaultMode: modeName(c, c.defaultModeId), variables: c.variableIds.length });
+  }
+  for (const variable of variables) {
+    const collection = collectionById.get(variable.variableCollectionId);
+    const entry = { name: variable.name, collection: collection ? collection.name : variable.variableCollectionId, type: variable.resolvedType, values: {} };
+    const scopes = variable.scopes || [];
+    if (scopes.length && !(scopes.length === 1 && scopes[0] === "ALL_SCOPES")) entry.scopes = scopes;
+    if (variable.description) entry.description = variable.description;
+    const aliases = {};
+    for (const [modeId, raw] of Object.entries(variable.valuesByMode)) {
+      const resolved = await resolve(raw, modeId);
+      const mode = modeName(collection, modeId);
+      entry.values[mode] = resolved.value;
+      if (resolved.alias) aliases[mode] = resolved.alias;
+    }
+    if (Object.keys(aliases).length) entry.aliases = aliases;
+    tokens.variables.push(entry);
+  }
+  return byId;
+}
+
+async function readStyleTokens(tokens) {
+  const maps = { paint: new Map(), text: new Map() };
+  const safe = async (label, read) => {
+    try { return await read(); } catch (e) { warn(`Không đọc được ${label}: ${errorMessage(e)}`); return []; }
+  };
+  const paintStyles = await safe("Paint Styles", () => figma.getLocalPaintStylesAsync());
+  const textStyles = await safe("Text Styles", () => figma.getLocalTextStylesAsync());
+  const effectStyles = await safe("Effect Styles", () => figma.getLocalEffectStylesAsync());
+  const gridStyles = await safe("Grid Styles", () => figma.getLocalGridStylesAsync());
+
+  for (const style of paintStyles) {
+    maps.paint.set(style.id, style.name);
+    tokens.paintStyles.push({ name: style.name, paints: (style.paints || []).map(p => (p.type === "SOLID" ? { type: p.type, hex: hexAlpha(p.color, p.opacity) } : { type: p.type })) });
+  }
+  const families = new Map();
+  for (const style of textStyles) {
+    maps.text.set(style.id, style.name);
+    const entry = { name: style.name, fontFamily: style.fontName.family, fontStyle: style.fontName.style, fontSize: style.fontSize, lineHeight: unitText(style.lineHeight), letterSpacing: unitText(style.letterSpacing) };
+    if (style.textCase && style.textCase !== "ORIGINAL") entry.textCase = style.textCase;
+    if (style.textDecoration && style.textDecoration !== "NONE") entry.textDecoration = style.textDecoration;
+    if (style.paragraphSpacing) entry.paragraphSpacing = style.paragraphSpacing;
+    tokens.textStyles.push(entry);
+    if (!families.has(style.fontName.family)) families.set(style.fontName.family, new Set());
+    families.get(style.fontName.family).add(style.fontName.style);
+  }
+  for (const style of effectStyles) {
+    tokens.effectStyles.push({
+      name: style.name,
+      effects: (style.effects || []).map(e => ({
+        type: e.type, visible: e.visible !== false,
+        ...(e.color ? { color: hexAlpha(e.color) } : {}),
+        ...(e.offset ? { x: e.offset.x, y: e.offset.y } : {}),
+        blur: e.radius, ...(e.spread ? { spread: e.spread } : {})
+      }))
+    });
+  }
+  for (const style of gridStyles) tokens.gridStyles.push({ name: style.name, grids: (style.layoutGrids || []).map(g => `${g.pattern}${g.count ? ` ×${g.count}` : ""}${g.gutterSize ? ` gutter ${g.gutterSize}` : ""}${g.sectionSize ? ` size ${g.sectionSize}` : ""}`) });
+
+  // Are the fonts of the text styles installed / hosted for this plugin?
+  try {
+    const available = await figma.listAvailableFontsAsync();
+    for (const [family, styles] of families) {
+      const have = new Set(available.filter(f => f.fontName.family === family).map(f => f.fontName.style));
+      tokens.fonts[family] = { used: [...styles], missing: [...styles].filter(s => !have.has(s)), available: [...have] };
+    }
+  } catch (e) {
+    warn(`Không đọc được danh sách font: ${errorMessage(e)}`);
+  }
+  return maps;
+}
+
+async function surveyPage(page, names) {
+  await loadPage(page);
+  const colors = new Map();
+  const tallies = { radii: new Map(), strokeWeights: new Map(), gaps: new Map(), paddings: new Map(), effects: new Map(), texts: new Map() };
+  const bump = (map, key, sample) => {
+    let entry = map.get(key);
+    if (!entry) { entry = { count: 0, samples: [] }; map.set(key, entry); }
+    entry.count++;
+    if (sample && entry.samples.length < 3 && !entry.samples.includes(sample)) entry.samples.push(sample);
+    return entry;
+  };
+  const addOnce = (list, value) => { if (value && !list.includes(value)) list.push(value); };
+  const isSet = v => typeof v !== "symbol" && v !== undefined && v !== null;
+
+  const topLevel = page.children.map(n => ({ name: n.name, type: n.type, w: Math.round(n.width), h: Math.round(n.height) }));
+  const outline = page.children.slice(0, 40).map(n => ({ name: n.name, type: n.type, children: "children" in n ? n.children.slice(0, 30).map(c => `${c.name} (${c.type})`) : [] }));
+
+  const stack = page.children.slice();
+  let nodes = 0;
+  let truncated = false;
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.visible === false) continue;
+    if (++nodes > SURVEY_NODE_CAP) { truncated = true; break; }
+    const sample = node.parent && node.parent.type !== "PAGE" ? `${node.name} ‹ ${node.parent.name}` : node.name;
+
+    for (const [prop, role] of [["fills", node.type === "TEXT" ? "text" : "fill"], ["strokes", "stroke"]]) {
+      const paints = node[prop];
+      if (!Array.isArray(paints)) continue;
+      const styleId = prop === "fills" ? node.fillStyleId : node.strokeStyleId;
+      for (const paint of paints) {
+        if (paint.visible === false || paint.type !== "SOLID") continue;
+        const hex = hexAlpha(paint.color, paint.opacity);
+        const entry = bump(colors, `${role} ${hex}`, sample);
+        entry.role = role;
+        entry.hex = hex;
+        entry.bound = entry.bound || [];
+        entry.style = entry.style || [];
+        const bound = paint.boundVariables && paint.boundVariables.color;
+        if (bound) addOnce(entry.bound, (names.variables.get(bound.id) || {}).name || bound.id);
+        if (typeof styleId === "string" && styleId) addOnce(entry.style, names.paint.get(styleId) || styleId);
+      }
+      if (role === "stroke" && paints.some(p => p.visible !== false) && typeof node.strokeWeight === "number") bump(tallies.strokeWeights, String(node.strokeWeight), sample);
+    }
+
+    if (["FRAME", "RECTANGLE", "COMPONENT", "INSTANCE"].includes(node.type) && "cornerRadius" in node) {
+      const radius = typeof node.cornerRadius === "number"
+        ? node.cornerRadius
+        : `${node.topLeftRadius}/${node.topRightRadius}/${node.bottomRightRadius}/${node.bottomLeftRadius}`;
+      if (radius !== 0) bump(tallies.radii, String(radius), sample);
+    }
+    if (node.layoutMode && node.layoutMode !== "NONE") {
+      if (isSet(node.itemSpacing) && node.primaryAxisAlignItems !== "SPACE_BETWEEN") bump(tallies.gaps, String(node.itemSpacing), sample);
+      const pad = [node.paddingTop, node.paddingRight, node.paddingBottom, node.paddingLeft];
+      if (pad.every(isSet) && pad.some(p => p)) bump(tallies.paddings, pad.every(p => p === pad[0]) ? String(pad[0]) : pad.join("/"), sample);
+    }
+    if (Array.isArray(node.effects)) {
+      for (const e of node.effects) {
+        if (e.visible === false) continue;
+        const text = e.color ? `${e.type} ${e.offset ? `${e.offset.x},${e.offset.y}` : ""} blur ${e.radius} spread ${e.spread || 0} ${hexAlpha(e.color)}` : `${e.type} ${e.radius}`;
+        bump(tallies.effects, text, sample);
+      }
+    }
+    if (node.type === "TEXT" && isSet(node.fontName) && isSet(node.fontSize)) {
+      const key = `${node.fontName.family} ${node.fontName.style} ${node.fontSize}/${isSet(node.lineHeight) ? unitText(node.lineHeight) : "mixed"}`;
+      const entry = bump(tallies.texts, key, node.characters.slice(0, 24));
+      entry.style = entry.style || [];
+      if (typeof node.textStyleId === "string" && node.textStyleId) addOnce(entry.style, names.text.get(node.textStyleId) || node.textStyleId);
+    }
+    if ("children" in node) for (const child of node.children) stack.push(child);
+  }
+
+  const ranked = (map, limit) => [...map.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, limit);
+  const asObject = (map, limit = 30) => Object.fromEntries(ranked(map, limit).map(([k, v]) => [k, v.count]));
+  return {
+    name: page.name, nodes, truncated, topLevel: topLevel.slice(0, 80), topLevelCount: topLevel.length, outline,
+    colors: ranked(colors, 80).map(([, v]) => ({ hex: v.hex, role: v.role, count: v.count, ...(v.bound.length ? { variable: v.bound } : {}), ...(v.style.length ? { paintStyle: v.style } : {}), samples: v.samples })),
+    radii: asObject(tallies.radii), strokeWeights: asObject(tallies.strokeWeights), gaps: asObject(tallies.gaps), paddings: asObject(tallies.paddings),
+    effects: ranked(tallies.effects, 20).map(([desc, v]) => ({ desc, count: v.count, samples: v.samples })),
+    texts: ranked(tallies.texts, 50).map(([font, v]) => ({ font, count: v.count, ...(v.style.length ? { textStyle: v.style } : {}), samples: v.samples }))
+  };
+}
+
+async function readTokens(payload) {
+  const tokens = { file: figma.root.name, editor: figma.editorType, scannedAt: new Date().toISOString(), collections: [], variables: [], paintStyles: [], textStyles: [], effectStyles: [], gridStyles: [], fonts: {}, pages: [] };
+  const variablesById = await readVariableTokens(tokens);
+  const styleNames = await readStyleTokens(tokens);
+  if (payload.survey !== false) {
+    const wanted = Array.isArray(payload.pages) && payload.pages.length ? new Set(payload.pages.map(String)) : null;
+    const names = { variables: variablesById, paint: styleNames.paint, text: styleNames.text };
+    for (const page of figma.root.children) {
+      if (wanted && !wanted.has(page.name)) {
+        tokens.pages.push({ name: page.name, surveyed: false });
+        continue;
+      }
+      tokens.pages.push(Object.assign({ surveyed: true }, await surveyPage(page, names)));
+    }
+    if (wanted) for (const name of wanted) if (!figma.root.children.some(p => p.name === name)) warn(`Không có trang "${name}"`);
+  }
+  return tokens;
+}
+
 async function handleAction(payload, requestId) {
   const action = payload.action;
+
+  if (action === "read-tokens") {
+    postActionResult(requestId, action, { tokens: await readTokens(payload) });
+    return;
+  }
 
   if (action === "set-connectors") {
     await handleSetConnectors(payload, requestId);

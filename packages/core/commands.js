@@ -354,6 +354,42 @@ export async function openFiles(options = {}) {
     throw new Error(`Không kết nối được Live Bridge (${err.cause?.code || err.message}). Hãy chạy \`npm run bridge\`.`);
   }
 }
+
+export const DEFAULT_TOKENS_FILE = "ui-kit-tokens.json";
+
+// Design tokens of the open Figma file (Variables with every mode, Paint/Text/Effect/Grid Styles, fonts, and
+// a survey of the colors / radii / spacing / shadows / type the pages use) → ui-kit-tokens.json.
+// Only counts come back: the agent reads the file for the part it needs.
+export async function readTokens(options = {}) {
+  const payload = { action: "read-tokens" };
+  if (options.pages) payload.pages = options.pages;
+  if (options.survey === false) payload.survey = false;
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  if (!result.tokens) return { ok: false, error: "Plugin không trả về token — đóng và mở lại plugin để nạp bản mới" };
+
+  const tokens = result.tokens;
+  const file = options.output || DEFAULT_TOKENS_FILE;
+  fs.writeFileSync(file, JSON.stringify(tokens, null, 2), "utf8");
+  const answer = {
+    ok: true,
+    file,
+    figmaFile: tokens.file,
+    collections: tokens.collections.map(c => `${c.name} (${c.variables} biến, mode: ${c.modes.join("/")})`),
+    variables: tokens.variables.length,
+    paintStyles: tokens.paintStyles.length,
+    textStyles: tokens.textStyles.length,
+    effectStyles: tokens.effectStyles.length,
+    gridStyles: tokens.gridStyles.length,
+    fonts: Object.entries(tokens.fonts).map(([family, f]) => `${family}: ${f.used.join(", ")}${f.missing.length ? ` (THIẾU ${f.missing.join(", ")})` : ""}`),
+    pages: tokens.pages.map(p => (p.surveyed ? `${p.name}: ${p.nodes} node${p.truncated ? " (cắt)" : ""}, ${p.colors.length} màu` : `${p.name}: bỏ qua`))
+  };
+  if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
 // Text layers of one component on a screen: [{ path, text, hidden }] — paths to use in "texts"
 export async function listTexts(screenKey, nodeKey, options = {}) {
   const payload = { action: "list-texts", key: screenKey, node: nodeKey };

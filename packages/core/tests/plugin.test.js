@@ -1067,6 +1067,49 @@ test("scan lists text layers of every variant, not only the default one", async 
   assert.deepEqual(mock.lastMessage("ui-kit-scanned").registry.components.Avatar.texts, { SM: "SM" });
 });
 
+test("read-tokens: Variables with modes and aliases, Text Styles, fonts and a per-page survey", async () => {
+  const { mock, plugin } = designSystem();
+  const brand = mock.addVariable({ name: "brand/500", color: "#0072DE" });
+  const text = mock.addVariable({ name: "text/primary", aliasOf: brand });
+  mock.collections.push({ id: "VariableCollectionId:1", name: "Colors", modes: [{ modeId: "1:0", name: "Light" }], defaultModeId: "1:0", variableIds: [brand.id, text.id] });
+  for (const v of [brand, text]) v.variableCollectionId = "VariableCollectionId:1";
+  mock.addTextStyle({ name: "Title", family: "Urbanist", style: "Bold", size: 16, lineHeight: 20 });
+
+  const swatches = mock.addPage("Design Style");
+  const card = mock.addFrame(swatches, { name: "Card", width: 100, height: 40 });
+  card.fills = [{ type: "SOLID", color: hex("#0072DE"), boundVariables: { color: { type: "VARIABLE_ALIAS", id: brand.id } } }];
+  card.cornerRadius = 12;
+  mock.addFrame(swatches, { name: "Card 2", width: 100, height: 40 }).fills = [{ type: "SOLID", color: hex("#0072DE") }];
+  mock.addPage("Screens");
+
+  const result = await plugin.assemble({ action: "read-tokens", pages: ["Design Style"] });
+  assert.equal(result.success, true, result.error);
+  const { tokens } = result;
+
+  assert.deepEqual(tokens.collections, [{ name: "Colors", modes: ["Light"], defaultMode: "Light", variables: 2 }]);
+  const alias = tokens.variables.find(v => v.name === "text/primary");
+  assert.equal(alias.values.Light, "#0072DE", "alias resolved to the final color");
+  assert.equal(alias.aliases.Light, "brand/500");
+
+  assert.deepEqual(tokens.textStyles.map(s => [s.name, s.fontFamily, s.fontStyle, s.fontSize, s.lineHeight]), [["Title", "Urbanist", "Bold", 16, "20px"]]);
+
+  const design = tokens.pages.find(p => p.name === "Design Style");
+  const screens = tokens.pages.find(p => p.name === "Screens");
+  assert.equal(screens.surveyed, false, "pages outside --pages are only listed");
+  assert.equal(design.surveyed, true);
+  const blue = design.colors.find(c => c.hex === "#0072DE");
+  assert.equal(blue.count, 2);
+  assert.deepEqual(blue.variable, ["brand/500"], "only the bound fill names its Variable");
+  assert.deepEqual(design.radii, { 12: 1 });
+});
+
+test("read-tokens validates its options", async () => {
+  const { validateLayout } = await import("../validator.js");
+  assert.equal(validateLayout({ action: "read-tokens", pages: ["A", "B"], survey: false }).valid, true);
+  assert.equal(validateLayout({ action: "read-tokens", pages: "A" }).valid, false);
+  assert.equal(validateLayout({ action: "read-tokens", survey: "no" }).valid, false);
+});
+
 test("raw colors link to Paint Styles of a library, imported by key from payload.paintStyles", async () => {
   const { mock, plugin } = designSystem();
   const blue = mock.addPaintStyle({ name: "Blue", color: "#0062FF", remote: true });

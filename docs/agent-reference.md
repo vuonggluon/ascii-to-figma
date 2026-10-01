@@ -80,6 +80,7 @@ With several plugins open (the Design System file and the file that uses it) eve
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |
 | `snapshot [screen\|nodeId] [-o file.png] [--scale N]` | `{ok, screen, file, width, height}` — PNG to look at the rendered screen |
 | `files` | `{ok, files:[name]}` — Figma files that have the plugin open (the names for `--file`) |
+| `tokens [-o file] [--pages "A,B"] [--no-survey]` | `{ok, file, variables, textStyles, paintStyles, effectStyles, fonts, pages}` — design tokens of the open file into `./ui-kit-tokens.json`: Variables (every mode, aliases resolved), Paint/Text/Effect/Grid Styles, missing fonts, and per page a survey of the colors, radii, gaps, paddings, shadows and type actually used (for a DS drawn as swatches instead of Variables) |
 | `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |

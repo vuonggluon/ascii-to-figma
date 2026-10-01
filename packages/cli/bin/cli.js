@@ -25,6 +25,7 @@ import {
   snapshotScreen,
   listTexts,
   scanUiKit,
+  readTokens,
   openFiles,
   DEFAULT_REGISTRY_FILE,
   listScreens,
@@ -48,6 +49,8 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
   files                           Các file Figma đang mở plugin (dùng tên này cho --file / A2F_FILE)
+  tokens [-o file] [--pages "A,B"] [--no-survey]   Token của file đang mở → ./ui-kit-tokens.json: Variables (mọi mode), Paint/Text/Effect/Grid Style, font,
+                                  và khảo sát màu / bo góc / khoảng cách / bóng / chữ đang dùng trên từng trang (cho DS vẽ bằng swatch, không có Variables)
   connect <connectors.json>       Dây nối tĩnh: nhân bản một connector có sẵn trong file (template) giữa các node như lệnh link; chạy lại được
   inspect [nodeId] [--depth N]    Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn
   link <links.json|JSON>          Gắn prototype: tương tác chạm → màn khác, hyperlink trong text, điểm bắt đầu flow (chạy lại được)
@@ -71,11 +74,11 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth', '--file': 'file'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth', '--pages': 'pages', '--file': 'file'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
-  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge'
+  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey'
 };
 
 let flags = { _: [], json: args.includes('--json') };
@@ -307,6 +310,20 @@ async function runFiles() {
   const result = await openFiles(bridgeOptions());
   report(result, result.ok ? (result.files.length ? result.files.map(f => `  ${f || '(plugin cũ, chưa báo tên file)'}`) : ['  (chưa có plugin nào mở)']) : []);
 }
+
+async function runTokens() {
+  const pages = flags.pages ? flags.pages.split(',').map(name => name.trim()).filter(Boolean) : undefined;
+  const result = await readTokens({ ...bridgeOptions(), output: flags.output, pages, survey: !flags.noSurvey });
+  const lines = result.ok ? [
+    `OK ${result.figmaFile} → ${result.file}`,
+    `  ${result.variables} Variable · ${result.textStyles} Text Style · ${result.paintStyles} Paint Style · ${result.effectStyles} Effect Style · ${result.gridStyles} Grid Style`,
+    ...result.collections.map(c => `  collection: ${c}`),
+    ...result.fonts.map(f => `  font: ${f}`),
+    ...result.pages.map(p => `  trang ${p}`)
+  ] : [];
+  report(result, lines);
+}
+
 async function runScan() {
   const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry, file: flags.file || process.env.A2F_FILE || undefined });
   const merged = result.merged ? ` (gộp: +${result.merged.added}, thay ${result.merged.replaced}, bỏ ${result.merged.removed})` : '';
@@ -431,6 +448,7 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'connect') await guard(runConnect);
   else if (command === 'texts') await guard(runTexts);
   else if (command === 'scan') await guard(runScan);
+  else if (command === 'tokens') await guard(runTokens);
   else if (command === 'files') await guard(runFiles);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
