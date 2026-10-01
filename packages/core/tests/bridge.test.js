@@ -326,3 +326,13 @@ test("CLI files lists the open plugins; --file and A2F_FILE name the target, an 
   assert.equal((await run({}, "screens")).code, 0, "no target + one plugin: goes through");
   await detach();
 });
+
+test("a malformed X-A2F-File header is a 400, not an internal error", async () => {
+  const { detach } = await attachPlugin();
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const res = await post("/render", layout, { ...auth, "X-A2F-File": "%E0%A4%A" });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /X-A2F-File/);
+  assert.equal((await post("/scan", { scope: "all" }, { ...auth, "X-A2F-File": "%" })).status, 400);
+  await detach();
+});

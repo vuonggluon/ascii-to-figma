@@ -250,7 +250,12 @@ export class BridgeServer {
   // Plugins to send a request to. With several plugins open (e.g. the Design System file and the file that uses it)
   // the agent must name the file (header X-A2F-File), otherwise a push could be built in the wrong file.
   pickClients(req) {
-    const wanted = decodeURIComponent(String(req.headers["x-a2f-file"] || "")).trim().toLowerCase();
+    let wanted;
+    try {
+      wanted = decodeURIComponent(String(req.headers["x-a2f-file"] || "")).trim().toLowerCase();
+    } catch (err) {
+      throw new HttpError(400, "Header X-A2F-File không hợp lệ — tên file phải được mã hoá bằng encodeURIComponent");
+    }
     const all = [...this.clients];
     const names = all.map(c => `"${this.fileOf(c) || "(plugin cũ, chưa báo tên file)"}"`).join(", ");
     if (!wanted) {
