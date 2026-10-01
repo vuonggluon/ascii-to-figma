@@ -238,6 +238,8 @@ export async function updateNodes(screenKey, set, options = {}) {
 }
 
 // links: [{ screen, node?, layer?, to, trigger?: "tap" | "delay:<giây>" | "drag", action?: "back", transition?: "slide-up" }]
+// links: [{ screen, node|nodeId, layer?, to }] — screen/to are keys, or the node id ("160:15229") of a top-level frame a2f did not build; nodeId = exact layer
+// (also inside instances). Prototype links only reach frames of the same page.
 // hyperlinks: [{ screen, node, to }] (text → screen) · starts: [{ screen, name }] (flow starting points)
 export async function linkScreens({ links = [], hyperlinks = [], starts = [], reset = true } = {}, options = {}) {
   const payload = { action: "set-links", links, hyperlinks, starts, reset };

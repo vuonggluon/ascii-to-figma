@@ -3261,12 +3261,26 @@ async function writeReactions(node, reactions) {
   else node.reactions = reactions;
 }
 
+// A screen is addressed by its key, or by the node id ("160:15229") of a top-level frame nobody pushed with a2f
+async function resolveScreenRef(ref) {
+  if (/^\d+:\d+$/.test(ref)) {
+    const node = await getNodeByIdSafe(ref);
+    return node && !node.removed && (node.type === "FRAME" || node.type === "SECTION") ? node : null;
+  }
+  return findScreenByKey(ref);
+}
+
+function isInside(node, root) {
+  for (let current = node; current; current = current.parent) if (current === root) return true;
+  return false;
+}
+
 async function handleSetLinks(payload, requestId) {
   assemblyWarnings = [];
   const links = Array.isArray(payload.links) ? payload.links : [];
   const frames = new Map();
   const frameOf = async key => {
-    if (!frames.has(key)) frames.set(key, await findScreenByKey(String(key)));
+    if (!frames.has(key)) frames.set(key, await resolveScreenRef(String(key)));
     return frames.get(key);
   };
 
@@ -3295,7 +3309,11 @@ async function handleSetLinks(payload, requestId) {
       continue;
     }
     let source = from;
-    if (link.node) {
+    if (link.nodeId) { // exact layer of a hand-made screen (a node id, also inside instances: "I160:11196;3325:4208")
+      const node = await getNodeByIdSafe(String(link.nodeId));
+      if (!node || node.removed || !isInside(node, from)) { warn(`link ${link.screen} nodeId "${link.nodeId}": không có node này trong màn hình`); missing++; continue; }
+      source = node;
+    } else if (link.node) {
       const found = findNodeByKeyPath(from, String(link.node));
       if (found.error) { warn(`link ${link.screen}/${link.node}: ${found.error}`); missing++; continue; }
       source = found.node;

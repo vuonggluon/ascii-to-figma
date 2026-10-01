@@ -85,6 +85,7 @@ With several plugins open (the Design System file and the file that uses it) eve
 | `text-styles <styles.json>` | `{ok, created, updated, errors}` — creates / updates local Text Styles of the open file from `[{name, family, style, size, lineHeight, letterSpacing?}]` (a file that cannot edit its library's styles can carry its own font) |
 | `move <positions.json>` | `{ok, moved, missing}` — moves screens on the canvas by key, `[{key, x, y}]` (no rebuild) |
 | `remove <nodeId>` | `{ok, removed:{id,name,type}}` — deletes one loose top-level node of the page (leftover of a failed build); refuses a node inside a frame, or one whose main components still have instances elsewhere |
+| `link <links.json\|JSON>` | `{ok, links, hyperlinks, starts, cleared, missing}` — prototype interactions `[{screen, node\|nodeId, to, trigger?}]`. `screen` / `to` may be the node id (`160:15229`) of a top-level frame a2f did not build; `nodeId` is an exact layer, also inside an instance. Links only reach frames of the same page |
 | `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |
