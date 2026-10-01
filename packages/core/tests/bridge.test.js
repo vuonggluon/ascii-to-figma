@@ -301,3 +301,28 @@ test("with several plugins open, requests are routed by file name and untargeted
   app.controller.abort();
   await until(() => bridge.clients.size === 0);
 });
+
+test("CLI files lists the open plugins; --file and A2F_FILE name the target, an unknown file is refused", async () => {
+  const { detach } = await attachPlugin();
+  const cli = new URL("../../cli/bin/cli.js", import.meta.url).pathname;
+  const run = (env, ...cliArgs) => new Promise(resolve => {
+    const child = spawn(process.execPath, [cli, ...cliArgs, "--json"], { cwd: tmpDir, env: { ...process.env, BRIDGE_PORT: String(bridge.port), BRIDGE_TOKEN: TOKEN, ...env } });
+    let stdout = "";
+    child.stdout.on("data", d => (stdout += d));
+    child.on("close", code => resolve({ code, json: JSON.parse(stdout.trim().split("\n").pop()) }));
+  });
+
+  const files = await run({}, "files");
+  assert.equal(files.code, 0, JSON.stringify(files.json));
+  assert.deepEqual(files.json.files, [""], "the stand-in plugin reports no file name, like an old plugin");
+
+  const byFlag = await run({}, "screens", "--file", "Nope");
+  assert.equal(byFlag.code, 1);
+  assert.match(byFlag.json.error, /Không có plugin nào đang mở trong file "nope"/);
+  const byEnv = await run({ A2F_FILE: "Nope" }, "screens");
+  assert.equal(byEnv.code, 1);
+  assert.match(byEnv.json.error, /Không có plugin nào đang mở trong file "nope"/);
+
+  assert.equal((await run({}, "screens")).code, 0, "no target + one plugin: goes through");
+  await detach();
+});
