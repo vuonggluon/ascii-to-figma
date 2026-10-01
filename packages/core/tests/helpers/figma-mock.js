@@ -645,6 +645,11 @@ export function createFigmaMock(options = {}) {
     async listAvailableFontsAsync() {
       return [...mock.availableFonts].map(key => { const [family, style] = key.split("::"); return { fontName: { family, style } }; });
     },
+    createTextStyle() {
+      const style = { id: `S:${counter++}`, key: `style-key-${counter}`, type: "TEXT", name: "Text Style", fontName: { family: "Inter", style: "Regular" }, fontSize: 12, lineHeight: { unit: "AUTO" }, letterSpacing: { unit: "PERCENT", value: 0 } };
+      mock.textStyles.push(style);
+      return style;
+    },
     createText() {
       const text = new MockText(mock, { name: "Text" });
       mock.currentPage._attach(text);

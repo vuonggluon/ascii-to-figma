@@ -1135,3 +1135,28 @@ test("scan records Paint Styles (name, key, hex) and a merged scan keeps them", 
   assert.deepEqual(registry.paintStyles, base.paintStyles);
   assert.equal(registry.components["QLBT/Header"].fileName, "App");
 });
+
+test("set-text-styles creates local styles, updates same-named ones in place, and reports fonts the file lacks", async () => {
+  const mock = createFigmaMock({ fonts: ["Inter::Regular", "Be Vietnam Pro::Regular", "Be Vietnam Pro::SemiBold"] });
+  mock.addPage("Page 1");
+  const plugin = loadPlugin(mock);
+  const styles = [
+    { name: "BVP/Paragraph", family: "Be Vietnam Pro", style: "Regular", size: 14, lineHeight: 22 },
+    { name: "BVP/Title", family: "Be Vietnam Pro", style: "Semi Bold", size: 16, lineHeight: 24 }, // "Semi Bold" = the installed "SemiBold"
+    { name: "BVP/Display", family: "Be Vietnam Pro", style: "Black", size: 80, lineHeight: 96 }
+  ];
+  const first = await plugin.assemble({ action: "set-text-styles", styles });
+  assert.equal(first.success, true, first.error);
+  assert.equal(first.styles.created.join(","), "BVP/Paragraph,BVP/Title");
+  assert.equal(first.styles.failed.length, 1);
+  assert.match(first.styles.failed[0], /Black/);
+  const title = mock.textStyles.find(s => s.name === "BVP/Title");
+  assert.equal(title.fontName.family, "Be Vietnam Pro");
+  assert.equal(title.fontName.style, "SemiBold");
+  assert.equal(title.lineHeight.value, 24);
+
+  const second = await plugin.assemble({ action: "set-text-styles", styles: [{ ...styles[0], size: 15 }] });
+  assert.equal(second.styles.updated.join(","), "BVP/Paragraph");
+  assert.equal(mock.textStyles.filter(s => s.name === "BVP/Paragraph").length, 1, "same name: updated, not duplicated");
+  assert.equal(mock.textStyles.find(s => s.name === "BVP/Paragraph").fontSize, 15);
+});

@@ -3905,6 +3905,71 @@ async function handleAction(payload, requestId) {
     return;
   }
 
+  // Local Text Styles from a spec: [{ name, family, style, size, lineHeight (px), letterSpacing? (%) }]. An existing local style of the
+  // same name is updated in place (so screens that use it follow); the report says which font styles the file really has.
+  if (action === "set-text-styles") {
+    const available = await figma.listAvailableFontsAsync();
+    const styleNamesOf = family => available.filter(f => f.fontName.family === family).map(f => f.fontName.style);
+    const existing = new Map((await figma.getLocalTextStylesAsync()).map(st => [st.name, st]));
+    const report = { created: [], updated: [], failed: [] };
+    for (const spec of payload.styles || []) {
+      try {
+        const family = String(spec.family);
+        // "SemiBold" and "Semi Bold" are the same weight in different installs
+        const have = styleNamesOf(family);
+        const wanted = String(spec.style);
+        const style = have.includes(wanted) ? wanted : have.find(s => s.replace(/\s+/g, "").toLowerCase() === wanted.replace(/\s+/g, "").toLowerCase());
+        if (!style) throw new Error(`font "${family}" không có kiểu "${wanted}" (có: ${have.join(", ") || "không có font này"})`);
+        const fontName = { family, style };
+        await figma.loadFontAsync(fontName);
+        let target = existing.get(spec.name);
+        const isNew = !target;
+        if (!target) { target = figma.createTextStyle(); target.name = spec.name; }
+        target.fontName = fontName;
+        target.fontSize = Number(spec.size);
+        target.lineHeight = { unit: "PIXELS", value: Number(spec.lineHeight) };
+        target.letterSpacing = { unit: "PERCENT", value: Number(spec.letterSpacing) || 0 };
+        (isNew ? report.created : report.updated).push(spec.name);
+      } catch (e) {
+        report.failed.push(`${spec.name}: ${errorMessage(e)}`);
+      }
+    }
+    textStyleLibrary = null;
+    postActionResult(requestId, action, { styles: report });
+    return;
+  }
+
+  // Move screens by key: [{ key, x, y }] (canvas layout changed, the frames themselves did not)
+  if (action === "set-positions") {
+    let moved = 0;
+    const missing = [];
+    for (const entry of payload.positions || []) {
+      const frame = await findScreenByKey(String(entry.key));
+      if (!frame) { missing.push(entry.key); continue; }
+      frame.x = entry.x;
+      frame.y = entry.y;
+      moved++;
+    }
+    if (missing.length) warn(`Không có màn hình: ${missing.slice(0, 10).join(", ")}${missing.length > 10 ? "…" : ""}`);
+    postActionResult(requestId, action, { moved, missing: missing.length });
+    return;
+  }
+
+  // Leftovers of a failed build (loose nodes on the page): remove one top-level node by id
+  if (action === "remove-node") {
+    const node = await getNodeByIdSafe(String(payload.targetNodeId || ""));
+    if (!node) throw new Error(`Không tìm thấy node ${payload.targetNodeId}`);
+    if (!node.parent || node.parent.type !== "PAGE") throw new Error(`"${node.name}" không nằm trực tiếp trên trang — chỉ xoá được node ngoài cùng`);
+    if (await hasLiveInstances(node)) throw new Error(`"${node.name}" chứa main component đang có instance ở nơi khác — xoá tay trong Figma nếu chắc chắn`);
+    const removed = { id: node.id, name: node.name, type: node.type };
+    const index = readScreenIndex();
+    for (const [key, id] of Object.entries(index)) if (id === node.id || (id && id.id === node.id)) delete index[key];
+    writeScreenIndex(index);
+    node.remove();
+    postActionResult(requestId, action, { removed });
+    return;
+  }
+
   if (action === "delete-screen") {
     if (!payload.key) throw new Error('delete-screen cần "key"');
     const frame = await findScreenByKey(String(payload.key));

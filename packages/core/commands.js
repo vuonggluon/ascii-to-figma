@@ -424,6 +424,37 @@ export async function listScreens(options = {}) {
   return { ok: true, screens: result.screens.map(s => ({ key: s.key, name: s.name, page: s.page })) };
 }
 
+// Creates / updates local Text Styles in the open file: [{ name, family, style, size, lineHeight, letterSpacing? }]
+export async function setTextStyles(styles, options = {}) {
+  const payload = { action: "set-text-styles", styles };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  const report = result.styles || {};
+  return { ok: !(report.failed && report.failed.length), created: report.created || [], updated: report.updated || [], ...(report.failed && report.failed.length ? { errors: report.failed } : {}) };
+}
+
+// Moves screens on the canvas by key: [{ key, x, y }] — no rebuild, just the new layout
+export async function moveScreens(positions, options = {}) {
+  const payload = { action: "set-positions", positions };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, moved: result.moved, missing: result.missing, ...(result.warnings && result.warnings.length ? { warnings: result.warnings } : {}) };
+}
+
+// Removes one loose top-level node (leftover of a failed build) by id
+export async function removeNode(nodeId, options = {}) {
+  const payload = { action: "remove-node", targetNodeId: nodeId };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, removed: result.removed };
+}
+
 export async function deleteScreen(key, options = {}) {
   const { result } = await runOnFigma({ action: "delete-screen", key }, options);
   if (!result.success) return summarizeResult(result);

@@ -27,6 +27,9 @@ import {
   scanUiKit,
   readTokens,
   openFiles,
+  removeNode,
+  moveScreens,
+  setTextStyles,
   DEFAULT_REGISTRY_FILE,
   listScreens,
   deleteScreen,
@@ -48,6 +51,9 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  text-styles <styles.json>       Tạo / cập nhật Text Style local từ danh sách [{ name, family, style, size, lineHeight }] (font phải có trong file)
+  move <positions.json>           Dời nhiều màn theo key: [{ key, x, y }] (đổi bố cục canvas, không dựng lại)
+  remove <nodeId>                 Xoá một node ngoài cùng trên trang (dọn phần sót của lần dựng lỗi)
   files                           Các file Figma đang mở plugin (dùng tên này cho --file / A2F_FILE)
   tokens [-o file] [--pages "A,B"] [--no-survey]   Token của file đang mở → ./ui-kit-tokens.json: Variables (mọi mode), Paint/Text/Effect/Grid Style, font,
                                   và khảo sát màu / bo góc / khoảng cách / bóng / chữ đang dùng trên từng trang (cho DS vẽ bằng swatch, không có Variables)
@@ -306,6 +312,27 @@ async function runSnapshot() {
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
+async function runTextStyles() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: text-styles <styles.json> ([{ name, family, style, size, lineHeight }] hoặc { styles: [...] })');
+  const data = parseJsonArg(file, 'text-styles');
+  const result = await setTextStyles(Array.isArray(data) ? data : data.styles, bridgeOptions());
+  report(result, result.ok ? [`OK tạo ${result.created.length}, cập nhật ${result.updated.length} Text Style`] : []);
+}
+
+async function runMove() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: move <positions.json> ({ positions: [{ key, x, y }] } hoặc mảng)');
+  const data = parseJsonArg(file, 'move');
+  const result = await moveScreens(Array.isArray(data) ? data : data.positions, bridgeOptions());
+  report(result, result.ok ? [`OK đã dời ${result.moved} màn${result.missing ? `, thiếu ${result.missing}` : ''}`] : []);
+}
+
+async function runRemove() {
+  if (!flags._[0]) fail('Thiếu id node: remove <nodeId> (node nằm ngoài cùng trên trang)');
+  const result = await removeNode(flags._[0], bridgeOptions());
+  report(result, result.ok ? [`OK đã xoá ${result.removed.type} "${result.removed.name}" (${result.removed.id})`] : []);
+}
 
 async function runFiles() {
   const result = await openFiles(bridgeOptions());
@@ -451,6 +478,9 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'scan') await guard(runScan);
   else if (command === 'tokens') await guard(runTokens);
   else if (command === 'files') await guard(runFiles);
+  else if (command === 'remove') await guard(runRemove);
+  else if (command === 'move') await guard(runMove);
+  else if (command === 'text-styles') await guard(runTextStyles);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
   else if (command === 'styles') runStyles();

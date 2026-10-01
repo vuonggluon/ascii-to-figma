@@ -82,6 +82,9 @@ With several plugins open (the Design System file and the file that uses it) eve
 | `files` | `{ok, files:[name]}` — Figma files that have the plugin open (the names for `--file`) |
 | `tokens [-o file] [--pages "A,B"] [--no-survey]` | `{ok, file, variables, textStyles, paintStyles, effectStyles, fonts, pages}` — design tokens of the open file into `./ui-kit-tokens.json`: Variables (every mode, aliases resolved), Paint/Text/Effect/Grid Styles, missing fonts, and per page a survey of the colors, radii, gaps, paddings, shadows and type actually used (for a DS drawn as swatches instead of Variables) |
 | `inspect [nodeId] [--depth N] [--detail]` | `{editor, api, node}` — describes any node (no id = the selection). `--detail` adds how it looks: fills / strokes with their Style or Variable, radius, auto layout, shadow, text style, instance props — to learn a design language from finished screens |
+| `text-styles <styles.json>` | `{ok, created, updated, errors}` — creates / updates local Text Styles of the open file from `[{name, family, style, size, lineHeight, letterSpacing?}]` (a file that cannot edit its library's styles can carry its own font) |
+| `move <positions.json>` | `{ok, moved, missing}` — moves screens on the canvas by key, `[{key, x, y}]` (no rebuild) |
+| `remove <nodeId>` | `{ok, removed:{id,name,type}}` — deletes one loose top-level node of the page (leftover of a failed build); refuses a node inside a frame, or one whose main components still have instances elsewhere |
 | `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |

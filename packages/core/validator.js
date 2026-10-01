@@ -12,7 +12,7 @@ const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME"
 const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
 const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
 const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
-const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors", "read-tokens"]);
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors", "read-tokens", "remove-node", "set-positions", "set-text-styles"]);
 const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const NODE_ID = /^\d+:\d+$/;
 const MAX_DEPTH = 40;
@@ -392,6 +392,16 @@ export function validateLayout(payload) {
       report.error(`key ${JSON.stringify(payload.key)} không hợp lệ`);
     }
     if (payload.action === "delete-screen" && payload.key === undefined) report.error(`delete-screen cần "key"`);
+    if (payload.action === "set-positions") {
+      if (!Array.isArray(payload.positions) || !payload.positions.every(p => isObject(p) && typeof p.key === "string" && Number.isFinite(p.x) && Number.isFinite(p.y))) {
+        report.error(`set-positions cần "positions": [{ key, x, y }]`);
+      }
+    }
+    if (payload.action === "set-text-styles") {
+      const ok = Array.isArray(payload.styles) && payload.styles.length > 0 && payload.styles.every(st => isObject(st) && typeof st.name === "string" && st.name && typeof st.family === "string" && typeof st.style === "string" && Number.isFinite(st.size) && Number.isFinite(st.lineHeight));
+      if (!ok) report.error(`set-text-styles cần "styles": [{ name, family, style, size, lineHeight }]`);
+    }
+    if (payload.action === "remove-node" && payload.targetNodeId === undefined) report.error(`remove-node cần "targetNodeId"`);
     if (payload.action === "list-texts" && (payload.key === undefined || typeof payload.node !== "string" || !payload.node)) {
       report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
     }
