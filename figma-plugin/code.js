@@ -3374,6 +3374,84 @@ function describeAnyNode(node, depth) {
   return info;
 }
 
+// `inspect --detail`: how a node looks, to learn a design language from finished screens —
+// fills / strokes (hex + Style / Variable name), radius, auto layout, effects, text style, instance props
+async function styleNameOf(id, cache) {
+  if (typeof id !== "string" || !id) return null;
+  if (!cache.has(id)) {
+    let name = null;
+    try { const style = await figma.getStyleByIdAsync(id); name = style ? style.name : null; } catch (e) { /* style of an unavailable library */ }
+    cache.set(id, name);
+  }
+  return cache.get(id);
+}
+
+async function lookOfPaints(paints, styleId, cache) {
+  if (!Array.isArray(paints)) return undefined;
+  const style = await styleNameOf(styleId, cache);
+  const list = paints.filter(p => p.visible !== false).map(p => {
+    if (p.type !== "SOLID") return { type: p.type };
+    const entry = { hex: hexAlpha(p.color, p.opacity) };
+    if (p.boundVariables && p.boundVariables.color) entry.variable = p.boundVariables.color.id;
+    return entry;
+  });
+  if (!list.length) return undefined;
+  return style ? { paints: list, style } : list.length === 1 ? list[0] : list;
+}
+
+async function describeLook(node, depth, cache) {
+  const info = { id: node.id, name: node.name, type: node.type };
+  if ("width" in node) info.size = `${round2(node.width)}×${round2(node.height)}`;
+  if (node.parent && node.parent.type !== "PAGE" && "x" in node) info.at = `${round2(node.x)},${round2(node.y)}`;
+  if (node.visible === false) info.hidden = true;
+  if (typeof node.opacity === "number" && node.opacity < 1) info.opacity = round2(node.opacity);
+  const fills = await lookOfPaints(node.fills, node.fillStyleId, cache);
+  if (fills) info[node.type === "TEXT" ? "color" : "fill"] = fills;
+  const strokes = await lookOfPaints(node.strokes, node.strokeStyleId, cache);
+  if (strokes) {
+    info.stroke = strokes;
+    if (typeof node.strokeWeight === "number") info.strokeWeight = node.strokeWeight;
+    if (node.strokeAlign && node.strokeAlign !== "INSIDE") info.strokeAlign = node.strokeAlign;
+    if (Array.isArray(node.dashPattern) && node.dashPattern.length) info.dash = node.dashPattern;
+  }
+  if ("cornerRadius" in node && !["TEXT", "VECTOR"].includes(node.type)) {
+    const radius = typeof node.cornerRadius === "number" ? node.cornerRadius : [node.topLeftRadius, node.topRightRadius, node.bottomRightRadius, node.bottomLeftRadius];
+    if (Array.isArray(radius) ? radius.some(Boolean) : radius) info.radius = radius;
+  }
+  if (node.layoutMode && node.layoutMode !== "NONE") {
+    info.layout = { mode: node.layoutMode, gap: node.itemSpacing, pad: [node.paddingTop, node.paddingRight, node.paddingBottom, node.paddingLeft], main: node.primaryAxisAlignItems, cross: node.counterAxisAlignItems };
+    if (node.layoutWrap === "WRAP") info.layout.wrap = true;
+  }
+  if (node.layoutSizingHorizontal || node.layoutSizingVertical) info.sizing = `${node.layoutSizingHorizontal || "-"}/${node.layoutSizingVertical || "-"}`;
+  if (node.clipsContent === true && "children" in node) info.clip = true;
+  if (Array.isArray(node.effects) && node.effects.some(e => e.visible !== false)) {
+    info.effects = node.effects.filter(e => e.visible !== false).map(e => (e.color ? `${e.type} ${e.offset ? `${e.offset.x},${e.offset.y}` : ""} blur ${e.radius} spread ${e.spread || 0} ${hexAlpha(e.color)}` : `${e.type} ${e.radius}`));
+    const style = await styleNameOf(node.effectStyleId, cache);
+    if (style) info.effectStyle = style;
+  }
+  if (node.type === "TEXT") {
+    info.text = node.characters;
+    if (typeof node.fontSize === "number" && node.fontName && typeof node.fontName === "object") info.font = `${node.fontName.family} ${node.fontName.style} ${node.fontSize}/${unitText(node.lineHeight)}`;
+    const style = await styleNameOf(node.textStyleId, cache);
+    if (style) info.textStyle = style;
+    if (node.textAlignHorizontal && node.textAlignHorizontal !== "LEFT") info.align = node.textAlignHorizontal;
+  }
+  if (node.type === "INSTANCE") {
+    try {
+      const main = node.mainComponent;
+      if (main) info.main = main.parent && main.parent.type === "COMPONENT_SET" ? `${main.parent.name} · ${main.name}` : main.name;
+      const props = {};
+      for (const [name, prop] of Object.entries(node.componentProperties || {})) props[name.split("#")[0]] = prop.value;
+      if (Object.keys(props).length) info.props = props;
+    } catch (e) { /* main component not available */ }
+  }
+  if (depth > 0 && "children" in node) {
+    info.children = [];
+    for (const child of node.children) info.children.push(await describeLook(child, depth - 1, cache));
+  } else if ("children" in node && node.children.length) info.childCount = node.children.length;
+  return info;
+}
+
 // ----------------------------------------------------------------------------
 // STATIC CONNECTORS: copies of a designer-made connector (style, arrow, label font) between the same nodes as the prototype links
 // ----------------------------------------------------------------------------
@@ -3812,7 +3890,8 @@ async function handleAction(payload, requestId) {
   if (action === "inspect-node") {
     const node = payload.targetNodeId ? await getNodeByIdSafe(String(payload.targetNodeId)) : figma.currentPage.selection[0];
     if (!node) throw new Error("Không tìm thấy node (truyền targetNodeId hoặc chọn một node)");
-    postActionResult(requestId, action, { node: describeAnyNode(node, Number(payload.depth) || 2), page: (pageOf(node) || {}).name, editor: figma.editorType, api: { createConnector: typeof figma.createConnector, setBoundVariableForPaint: typeof (figma.variables && figma.variables.setBoundVariableForPaint), getVariableByIdAsync: typeof (figma.variables && figma.variables.getVariableByIdAsync) } });
+    const depth = Number(payload.depth) || 2;
+    postActionResult(requestId, action, { node: payload.detail ? await describeLook(node, depth, new Map()) : describeAnyNode(node, depth), page: (pageOf(node) || {}).name, editor: figma.editorType, api: { createConnector: typeof figma.createConnector, setBoundVariableForPaint: typeof (figma.variables && figma.variables.setBoundVariableForPaint), getVariableByIdAsync: typeof (figma.variables && figma.variables.getVariableByIdAsync) } });
     return;
   }
 

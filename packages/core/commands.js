@@ -264,6 +264,7 @@ export async function connectScreens({ template, connectors = [], reset = true, 
 // Any node of the open file (id "123:456" or the current selection): type, geometry, connector/text details
 export async function inspectNode(nodeId, options = {}) {
   const payload = { action: "inspect-node", depth: options.depth || 2 };
+  if (options.detail) payload.detail = true;
   if (nodeId) payload.targetNodeId = nodeId;
   const validation = validateLayout(payload);
   if (!validation.valid) return { ok: false, errors: validation.errors };

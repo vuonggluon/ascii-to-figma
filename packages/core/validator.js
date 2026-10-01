@@ -395,6 +395,7 @@ export function validateLayout(payload) {
     if (payload.action === "list-texts" && (payload.key === undefined || typeof payload.node !== "string" || !payload.node)) {
       report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
     }
+    if (payload.action === "inspect-node" && payload.detail !== undefined && typeof payload.detail !== "boolean") report.error(`detail phải là true/false`);
     if (payload.action === "read-tokens") {
       if (payload.pages !== undefined && !(Array.isArray(payload.pages) && payload.pages.every(p => typeof p === "string" && p))) {
         report.error(`pages phải là mảng tên trang (chuỗi)`);

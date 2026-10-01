@@ -52,7 +52,8 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   tokens [-o file] [--pages "A,B"] [--no-survey]   Token của file đang mở → ./ui-kit-tokens.json: Variables (mọi mode), Paint/Text/Effect/Grid Style, font,
                                   và khảo sát màu / bo góc / khoảng cách / bóng / chữ đang dùng trên từng trang (cho DS vẽ bằng swatch, không có Variables)
   connect <connectors.json>       Dây nối tĩnh: nhân bản một connector có sẵn trong file (template) giữa các node như lệnh link; chạy lại được
-  inspect [nodeId] [--depth N]    Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn
+  inspect [nodeId] [--depth N] [--detail]   Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn;
+                                  --detail: cả diện mạo (màu + tên Style, viền, bo góc, auto layout, bóng, text style, thuộc tính instance) để học từ màn đã xong
   link <links.json|JSON>          Gắn prototype: tương tác chạm → màn khác, hyperlink trong text, điểm bắt đầu flow (chạy lại được)
   texts <screen> <nodeKey>        Các text layer của 1 component trên màn hình (đường dẫn cho text.<layer>)
   screens [delete <key>]          Liệt kê / xoá màn hình do công cụ quản lý
@@ -78,7 +79,7 @@ const VALUE_FLAGS = {
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
-  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey'
+  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey', '--detail': 'detail'
 };
 
 let flags = { _: [], json: args.includes('--json') };
@@ -295,7 +296,7 @@ async function runConnect() {
 }
 
 async function runInspect() {
-  const result = await inspectNode(flags._[0], { ...bridgeOptions(), depth: flags.depth });
+  const result = await inspectNode(flags._[0], { ...bridgeOptions(), depth: flags.depth, detail: flags.detail });
   console.log(JSON.stringify(result.ok ? { editor: result.editor, api: result.api, node: result.node } : result, null, 2));
   if (!result.ok) process.exitCode = 1;
 }
