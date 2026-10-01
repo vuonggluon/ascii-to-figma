@@ -195,9 +195,18 @@ export function withTextStyleKeys(layout, registry) {
   return { layout: result, warnings };
 }
 
+// Paint Styles of the Design System (name, key, hex) from the registry: a file that consumes the DS as a library
+// cannot list them, so the plugin imports them by key and links raw colors to them
+export function paintStyleSpecs(registry) {
+  return Object.values((registry && registry.paintStyles) || {}).filter(style => style && style.key && style.hex)
+    .map(({ name, key, hex }) => ({ name, key, hex }));
+}
+
 export async function pushLayout(layout, options = {}) {
   const styled = withTextStyleKeys(layout, options.registry);
   layout = styled.layout;
+  const paintStyles = paintStyleSpecs(options.registry);
+  if (paintStyles.length && layout.paintStyles === undefined) layout = { ...layout, paintStyles };
   const validation = validateLayout(layout);
   if (!validation.valid) return { ok: false, errors: validation.errors, warnings: validation.warnings };
   const extra = [...(options.warnings || []), ...styled.warnings, ...validation.warnings];
@@ -220,6 +229,8 @@ export async function pushAscii(ascii, options = {}) {
 // set: [{ key: "<key or key/path>", properties?, text?, sizing?, bg?, ... }] — only these fields change
 export async function updateNodes(screenKey, set, options = {}) {
   const payload = { action: "update-nodes", key: screenKey, set };
+  const paintStyles = paintStyleSpecs(options.registry);
+  if (paintStyles.length) payload.paintStyles = paintStyles;
   const validation = validateLayout(payload);
   if (!validation.valid) return { ok: false, errors: validation.errors };
   const { result } = await runOnFigma(payload, options);

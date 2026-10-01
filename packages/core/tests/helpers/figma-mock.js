@@ -541,6 +541,7 @@ export function createFigmaMock(options = {}) {
     variables: [],
     collections: [],
     paintStyles: [],
+    remotePaintStyles: [],
     textStyles: [],
     libraryComponents: new Map(),
     instances: [],
@@ -589,9 +590,9 @@ export function createFigmaMock(options = {}) {
     getLocalTextStyles() { throw dynamicPageError("figma.getLocalTextStyles"); },
     async getLocalTextStylesAsync() { return mock.textStyles.filter(st => !st._remote); },
     getStyleById() { throw dynamicPageError("figma.getStyleById"); },
-    async getStyleByIdAsync(id) { return mock.textStyles.find(st => st.id === id) || null; },
+    async getStyleByIdAsync(id) { return mock.textStyles.find(st => st.id === id) || mock.paintStyles.concat(mock.remotePaintStyles).find(st => st.id === id) || null; },
     async importStyleByKeyAsync(key) {
-      const style = mock.textStyles.find(st => st.key === key);
+      const style = mock.textStyles.find(st => st.key === key) || mock.remotePaintStyles.find(st => st.key === key);
       if (!style) throw new Error(`Failed to import style with key "${key}"`);
       return style;
     },
@@ -749,6 +750,13 @@ export function createFigmaMock(options = {}) {
     };
     mock.variables.push(variable);
     return variable;
+  };
+
+  // Solid Paint Style; remote = a library style, only reachable by key
+  mock.addPaintStyle = ({ name, color, remote = false }) => {
+    const style = { id: `S:${counter++}`, key: `paint-key-${counter}`, type: "PAINT", name, paints: [{ type: "SOLID", color: hex(color), opacity: 1 }] };
+    (remote ? mock.remotePaintStyles : mock.paintStyles).push(style);
+    return style;
   };
 
   // Text style "Caption large/Medium" → Inter Medium 14/20; remote = only reachable by key (library)

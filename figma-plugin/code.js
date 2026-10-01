@@ -178,12 +178,39 @@ async function resolveColorValue(value, variablesById) {
   return current && typeof current.r === "number" ? current : null;
 }
 
+// Paint Styles of a published library (not local to this file). The CLI sends {key, name} from the registry with each
+// push; they are imported once and then linked like local styles (raw color within tolerance → style)
+let libraryPaintStyleSpecs = [];
+const importedPaintStyles = new Map(); // key → PaintStyle | null
+
+async function importLibraryPaintStyles(localNames) {
+  const styles = [];
+  for (const spec of libraryPaintStyleSpecs) {
+    if (!spec || typeof spec.key !== "string" || localNames.has(String(spec.name).toLowerCase())) continue;
+    if (!importedPaintStyles.has(spec.key)) {
+      let style = null;
+      try {
+        const imported = await figma.importStyleByKeyAsync(spec.key);
+        style = imported && imported.type === "PAINT" ? imported : null;
+      } catch (e) {
+        warn(`Không import được Paint Style "${spec.name || spec.key}" của thư viện (đã bật thư viện trong file này chưa?): ${errorMessage(e)}`);
+      }
+      importedPaintStyles.set(spec.key, style);
+    }
+    if (importedPaintStyles.get(spec.key)) styles.push(importedPaintStyles.get(spec.key));
+  }
+  return styles;
+}
+
 async function loadColorLibrary() {
   const library = { paintStyles: [], variables: [] };
   try {
     library.paintStyles = await figma.getLocalPaintStylesAsync();
   } catch (e) {
     warn(`Không đọc được Paint Styles: ${errorMessage(e)}`);
+  }
+  if (libraryPaintStyleSpecs.length) {
+    library.paintStyles = library.paintStyles.concat(await importLibraryPaintStyles(new Set(library.paintStyles.map(st => String(st.name).toLowerCase()))));
   }
 
   let localVariables = [];
@@ -664,6 +691,15 @@ async function describeTextStyles() {
   return result;
 }
 
+async function describePaintStyles() {
+  const result = {};
+  for (const style of await figma.getLocalPaintStylesAsync()) {
+    const paint = (style.paints || [])[0];
+    result[style.name] = { name: style.name, key: style.key, ...(paint && paint.type === "SOLID" ? { hex: hexAlpha(paint.color, paint.opacity) } : { type: paint ? paint.type : "EMPTY" }) };
+  }
+  return result;
+}
+
 // ----------------------------------------------------------------------------
 // Component index (name → components across ALL pages) & UI Kit scanner
 // ----------------------------------------------------------------------------
@@ -886,6 +922,13 @@ async function handleScanUiKit(options) {
     registry.textStyles = await describeTextStyles();
   } catch (e) {
     warn(`Không đọc được Text Styles: ${errorMessage(e)}`);
+  }
+  // Paint Styles (name, key, hex): a file that consumes this Design System as a library links raw colors to them by key
+  try {
+    const paintStyles = await describePaintStyles();
+    if (Object.keys(paintStyles).length) registry.paintStyles = paintStyles;
+  } catch (e) {
+    warn(`Không đọc được Paint Styles: ${errorMessage(e)}`);
   }
 
   registry.metadata.totalFound = totalFound;
@@ -3630,6 +3673,7 @@ async function handleAssembleLayout(payload) {
 
   try {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Payload phải là object JSON");
+    libraryPaintStyleSpecs = Array.isArray(payload.paintStyles) ? payload.paintStyles : [];
     if (payload.action) {
       await handleAction(payload, requestId);
       return;

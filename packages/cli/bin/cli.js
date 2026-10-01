@@ -243,7 +243,13 @@ async function runUpdate() {
     Object.assign(entry, parseJsonArg(flags.patch, '--patch') || {});
     set = [entry];
   }
-  const result = await updateNodes(screen, Array.isArray(set) ? set : [set], bridgeOptions());
+  let registry;
+  try {
+    registry = loadRegistry(flags.registry).registry;
+  } catch (e) {
+    registry = undefined; // optional: only used to link library Paint Styles
+  }
+  const result = await updateNodes(screen, Array.isArray(set) ? set : [set], { ...bridgeOptions(), registry });
   if (result.ok && !result.screen) result.screen = screen;
   reportRender(result);
 }

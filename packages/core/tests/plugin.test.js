@@ -1066,3 +1066,29 @@ test("scan lists text layers of every variant, not only the default one", async 
   await plugin.send({ type: "scan-ui-kit", options: { scope: "all" } });
   assert.deepEqual(mock.lastMessage("ui-kit-scanned").registry.components.Avatar.texts, { SM: "SM" });
 });
+
+test("raw colors link to Paint Styles of a library, imported by key from payload.paintStyles", async () => {
+  const { mock, plugin } = designSystem();
+  const blue = mock.addPaintStyle({ name: "Blue", color: "#0062FF", remote: true });
+  const layout = screenTree([{ type: "CONTAINER", name: "Blue box", bg: "#0062FF", children: [] }, { type: "CONTAINER", name: "Odd box", bg: "#123456", children: [] }]);
+
+  const plain = await plugin.assemble(JSON.parse(JSON.stringify(layout)));
+  assert.equal(plain.success, true, plain.error);
+  const plainRoot = mock.nodes.get(plain.screenId);
+  assert.equal(plainRoot.children.find(n => n.name === "Blue box").fillStyleId, "", "no paintStyles in the payload → stays raw");
+
+  const linked = await plugin.assemble({ ...layout, screen: { ...layout.screen, name: "Linked" }, paintStyles: [{ name: "Blue", key: blue.key, hex: "#0062FF" }] });
+  assert.equal(linked.success, true, linked.error);
+  const root = mock.nodes.get(linked.screenId);
+  assert.equal(root.children.find(n => n.name === "Blue box").fillStyleId, blue.id);
+  assert.equal(root.children.find(n => n.name === "Odd box").fillStyleId, "", "no style within tolerance → stays raw");
+});
+
+test("scan records Paint Styles (name, key, hex) and a merged scan keeps them", async () => {
+  const { mergeRegistry } = await import("../registry-tools.js");
+  const base = { metadata: { fileName: "DS" }, components: {}, paintStyles: { Blue: { name: "Blue", key: "k1", hex: "#0062FF" } } };
+  const scanned = { metadata: { fileName: "App", scope: "page", pageNames: ["P"] }, components: { "QLBT/Header": { id: "1:2" } } };
+  const { registry } = mergeRegistry(base, scanned);
+  assert.deepEqual(registry.paintStyles, base.paintStyles);
+  assert.equal(registry.components["QLBT/Header"].fileName, "App");
+});

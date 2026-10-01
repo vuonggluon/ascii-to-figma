@@ -377,6 +377,12 @@ export function validateLayout(payload) {
     return done(null);
   }
 
+  if (payload.paintStyles !== undefined) {
+    if (!Array.isArray(payload.paintStyles) || !payload.paintStyles.every(st => isObject(st) && typeof st.key === "string" && st.key && typeof st.name === "string")) {
+      report.error(`paintStyles phải là mảng {name, key, hex} (Paint Style của thư viện)`);
+    }
+  }
+
   if (payload.action !== undefined) {
     if (!ACTIONS.has(payload.action)) report.error(`action ${JSON.stringify(payload.action)} không hỗ trợ (${[...ACTIONS].join(" | ")})`);
     if (payload.targetNodeId !== undefined && !NODE_ID.test(String(payload.targetNodeId))) {
