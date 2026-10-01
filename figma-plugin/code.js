@@ -3410,6 +3410,8 @@ function describeAnyNode(node, depth) {
   }
   if (node.type === "TEXT") info.characters = node.characters;
   if (node.type === "INSTANCE") { try { info.main = node.mainComponent && node.mainComponent.name; } catch (e) { /* none */ } }
+  try { if (Array.isArray(node.reactions) && node.reactions.length) info.reactions = JSON.parse(JSON.stringify(node.reactions)); } catch (e) { /* no prototype interactions on this node */ }
+  if (node.type === "PAGE") { try { info.flowStartingPoints = node.flowStartingPoints; } catch (e) { /* none */ } }
   if (depth > 0 && "children" in node) info.children = node.children.map(c => describeAnyNode(c, depth - 1));
   else if ("children" in node) info.childCount = node.children.length;
   return info;
