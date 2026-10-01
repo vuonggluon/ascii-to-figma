@@ -18,7 +18,7 @@ import { renderAscii } from "./ascii-renderer.js";
 import { validateLayout } from "./validator.js";
 import { assignKeys } from "./keys.js";
 import { searchRegistry, describeEntry, mergeRegistry, findTextStyleEntry, textStyleEntries } from "./registry-tools.js";
-import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken } from "./bridge-client.js";
+import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken, listOpenFiles } from "./bridge-client.js";
 
 export const DEFAULT_REGISTRY_FILE = "ui-kit-registry.json";
 
@@ -335,6 +335,14 @@ export async function scanUiKit({ scope = "all", timeoutSec = 300, merge = false
   return answer;
 }
 
+// Figma files that have the plugin open — the names to pass as `file` when more than one is open
+export async function openFiles(options = {}) {
+  try {
+    return { ok: true, files: await listOpenFiles(options) };
+  } catch (err) {
+    throw new Error(`Không kết nối được Live Bridge (${err.cause?.code || err.message}). Hãy chạy \`npm run bridge\`.`);
+  }
+}
 // Text layers of one component on a screen: [{ path, text, hidden }] — paths to use in "texts"
 export async function listTexts(screenKey, nodeKey, options = {}) {
   const payload = { action: "list-texts", key: screenKey, node: nodeKey };

@@ -3782,6 +3782,9 @@ figma.ui.onmessage = async (msg) => {
     } catch (e) {
       figma.ui.postMessage({ type: "scan-failed", requestId: (msg.options || {}).requestId, error: errorMessage(e) });
     }
+  } else if (msg.type === "get-file-info") {
+    // The UI names the file when it connects to the bridge, so the agent can target one file among several open
+    figma.ui.postMessage({ type: "file-info", name: figma.root.name });
   } else if (msg.type === "assemble-layout") {
     await handleAssembleLayout(msg.payload);
   } else if (msg.type === "link-colors") {

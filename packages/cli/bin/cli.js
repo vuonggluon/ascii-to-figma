@@ -25,6 +25,7 @@ import {
   snapshotScreen,
   listTexts,
   scanUiKit,
+  openFiles,
   DEFAULT_REGISTRY_FILE,
   listScreens,
   deleteScreen,
@@ -46,6 +47,7 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  files                           Các file Figma đang mở plugin (dùng tên này cho --file / A2F_FILE)
   connect <connectors.json>       Dây nối tĩnh: nhân bản một connector có sẵn trong file (template) giữa các node như lệnh link; chạy lại được
   inspect [nodeId] [--depth N]    Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn
   link <links.json|JSON>          Gắn prototype: tương tác chạm → màn khác, hyperlink trong text, điểm bắt đầu flow (chạy lại được)
@@ -61,7 +63,7 @@ Offline:
   registry compact <registry.json> [-o file]             Danh sách component rút gọn
   spec [ascii|json|sizing|edit|commands]                 Tài liệu cú pháp cho Agent
 
-Cờ chung: --json (1 dòng JSON), -r/--registry <file> (mặc định ./ui-kit-registry.json nếu có),
+Cờ chung: --file <tên file Figma> (hoặc env A2F_FILE: bắt buộc khi có nhiều plugin mở cùng lúc), --json (1 dòng JSON), -r/--registry <file> (mặc định ./ui-kit-registry.json nếu có),
   --overrides <JSON|file>, --name, --key, --schema v1|v2, --width, --height, --no-wait, --timeout <giây>`);
 }
 
@@ -69,7 +71,7 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth', '--file': 'file'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
@@ -143,7 +145,7 @@ function requireRegistry() {
   return loaded.registry;
 }
 
-const bridgeOptions = () => ({ timeoutSec: flags.timeout || 60 });
+const bridgeOptions = () => ({ timeoutSec: flags.timeout || 60, file: flags.file || process.env.A2F_FILE || undefined });
 const baseName = file => (file && file !== '-' ? path.basename(file, path.extname(file)) : undefined);
 
 // ---------------------------------------------------------------------------
@@ -294,8 +296,13 @@ async function runSnapshot() {
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
+
+async function runFiles() {
+  const result = await openFiles(bridgeOptions());
+  report(result, result.ok ? (result.files.length ? result.files.map(f => `  ${f || '(plugin cũ, chưa báo tên file)'}`) : ['  (chưa có plugin nào mở)']) : []);
+}
 async function runScan() {
-  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry });
+  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry, file: flags.file || process.env.A2F_FILE || undefined });
   const merged = result.merged ? ` (gộp: +${result.merged.added}, thay ${result.merged.replaced}, bỏ ${result.merged.removed})` : '';
   report(result, result.ok ? [`OK ${result.components} component (${result.pages ?? '?'} trang)${merged} → ${result.file}`] : []);
 }
@@ -418,6 +425,7 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'connect') await guard(runConnect);
   else if (command === 'texts') await guard(runTexts);
   else if (command === 'scan') await guard(runScan);
+  else if (command === 'files') await guard(runFiles);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
   else if (command === 'styles') runStyles();

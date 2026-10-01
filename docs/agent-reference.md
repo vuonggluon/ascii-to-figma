@@ -68,6 +68,8 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
 
 Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 
+With several plugins open (the Design System file and the file that uses it) every Figma command needs `--file <name>` (or `A2F_FILE`; a part of the name is enough), otherwise the bridge refuses it and nothing is built anywhere. `a2f files` lists the open ones.
+
 | Command | Returns |
 | --- | --- |
 | `scan [--scope all\|page\|selection] [--merge]` | `{ok, components, pages, file, warnings, merged}` — scans the file open in the plugin into `./ui-kit-registry.json`; run it first. `--merge` keeps the registry and adds/replaces what was scanned (a board of local components) |
@@ -77,6 +79,7 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |
 | `snapshot [screen\|nodeId] [-o file.png] [--scale N]` | `{ok, screen, file, width, height}` — PNG to look at the rendered screen |
+| `files` | `{ok, files:[name]}` — Figma files that have the plugin open (the names for `--file`) |
 | `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |

@@ -353,6 +353,13 @@
       const msg = event.data.pluginMessage;
       if (!msg) return;
 
+      if (msg.type === 'file-info') {
+        figmaFileName = msg.name || '';
+        if (fileInfoTimer) { clearTimeout(fileInfoTimer); fileInfoTimer = null; }
+        connectLiveBridge();
+        return;
+      }
+
       if (msg.type === 'ui-kit-scanned') {
         currentRegistry = msg.registry;
         document.getElementById('scanResult').style.display = 'block';
@@ -448,6 +455,10 @@
       }
     }
 
+    // Name of the Figma file this plugin runs in (asked from the plugin code): the bridge routes requests by it
+    let figmaFileName = "";
+    let fileInfoTimer = null;
+
     function connectLiveBridge() {
       if (bridgeSource) {
         try { bridgeSource.close(); } catch (e) {}
@@ -456,7 +467,7 @@
       setBridgeStatus(false, "Đang kết nối localhost:4848...");
 
       try {
-        bridgeSource = new EventSource(`${BRIDGE_URL}/events`);
+        bridgeSource = new EventSource(`${BRIDGE_URL}/events${figmaFileName ? `?file=${encodeURIComponent(figmaFileName)}` : ''}`);
 
         bridgeSource.onopen = () => {
           setBridgeStatus(true);
@@ -500,7 +511,9 @@
     }
 
     // Auto-connect
-    setTimeout(connectLiveBridge, 300);
+    // Ask for the file name first (an old plugin code never answers → connect without it after 1.5 s)
+    parent.postMessage({ pluginMessage: { type: 'get-file-info' } }, '*');
+    fileInfoTimer = setTimeout(connectLiveBridge, 1500);
   </script>
 </body>
 </html>

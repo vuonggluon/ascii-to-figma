@@ -229,7 +229,7 @@ export class BridgeServer {
     if (route === "GET /registry") { this.requireToken(req); return this.readRegistry(res); }
     if (route === "GET /status") {
       this.requireToken(req);
-      return this.send(res, 200, { status: "running", connectedPlugins: this.clients.size, pendingLayout: Boolean(this.pendingLayout), lastResult: this.lastResult });
+      return this.send(res, 200, { status: "running", connectedPlugins: this.clients.size, plugins: [...this.clients].map(c => this.fileOf(c)), pendingLayout: Boolean(this.pendingLayout), lastResult: this.lastResult });
     }
     if (req.method === "GET" && url.pathname.startsWith("/result/")) {
       this.requireToken(req);
@@ -242,7 +242,30 @@ export class BridgeServer {
   // --------------------------------------------------------------------------
   // Plugin side
   // --------------------------------------------------------------------------
+  // Name of the Figma file a plugin reports (?file=), "" for an old plugin that does not
+  fileOf(client) {
+    return client.a2fFile || "";
+  }
+
+  // Plugins to send a request to. With several plugins open (e.g. the Design System file and the file that uses it)
+  // the agent must name the file (header X-A2F-File), otherwise a push could be built in the wrong file.
+  pickClients(req) {
+    const wanted = decodeURIComponent(String(req.headers["x-a2f-file"] || "")).trim().toLowerCase();
+    const all = [...this.clients];
+    const names = all.map(c => `"${this.fileOf(c) || "(plugin cũ, chưa báo tên file)"}"`).join(", ");
+    if (!wanted) {
+      if (all.length > 1) throw new HttpError(409, `Có ${all.length} plugin đang mở (${names}) — chỉ định file bằng --file <tên> (hoặc biến môi trường A2F_FILE) để không dựng nhầm file`, { files: all.map(c => this.fileOf(c)) });
+      return all;
+    }
+    const exact = all.filter(c => this.fileOf(c).toLowerCase() === wanted);
+    const found = exact.length ? exact : all.filter(c => this.fileOf(c).toLowerCase().includes(wanted));
+    if (found.length === 0) throw new HttpError(409, `Không có plugin nào đang mở trong file "${wanted}" (đang mở: ${names || "không có"}) — mở plugin trong file đó (plugin cũ cần đóng và mở lại để báo tên file)`, { files: all.map(c => this.fileOf(c)) });
+    if (found.length > 1) throw new HttpError(409, `"${wanted}" khớp ${found.length} plugin (${found.map(c => `"${this.fileOf(c)}"`).join(", ")}) — nêu tên file đầy đủ hơn`);
+    return found;
+  }
+
   openEventStream(req, res) {
+    res.a2fFile = (new URL(req.url, "http://bridge").searchParams.get("file") || "").trim();
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -250,7 +273,7 @@ export class BridgeServer {
     });
     res.write(`event: connected\ndata: ${JSON.stringify({ status: "ok", message: "Live Bridge connected" })}\n\n`);
     this.clients.add(res);
-    this.log(`🟢 Figma Plugin connected! (Active plugins: ${this.clients.size})`);
+    this.log(`🟢 Figma Plugin connected${res.a2fFile ? ` in "${res.a2fFile}"` : ""}! (Active plugins: ${this.clients.size})`);
 
     if (this.pendingLayout) {
       const layout = this.pendingLayout;
@@ -264,7 +287,7 @@ export class BridgeServer {
     req.on("close", () => {
       clearInterval(heartbeat);
       this.clients.delete(res);
-      this.log(`🔴 Figma Plugin disconnected. (Active plugins: ${this.clients.size})`);
+      this.log(`🔴 Figma Plugin${res.a2fFile ? ` "${res.a2fFile}"` : ""} disconnected. (Active plugins: ${this.clients.size})`);
     });
   }
 
@@ -344,16 +367,17 @@ export class BridgeServer {
       });
     }
 
-    this.broadcast("assemble-layout", layout);
+    const targets = this.pickClients(req);
+    for (const client of targets) this.writeEvent(client, "assemble-layout", layout);
     this.updateResult(requestId, { status: "dispatched", screenName: name });
-    this.log(`⚡ Dispatched layout "${name}" (${components} components) to ${this.clients.size} Figma plugin(s)!`);
+    this.log(`⚡ Dispatched layout "${name}" (${components} components) to ${targets.length} Figma plugin(s)${targets[0] && this.fileOf(targets[0]) ? ` (${this.fileOf(targets[0])})` : ""}!`);
     this.send(res, 200, {
       success: true,
       queued: false,
       requestId,
       components,
       warnings: validation.warnings,
-      message: `Layout dispatched to ${this.clients.size} active Figma plugin(s)`
+      message: `Layout dispatched to ${targets.length} active Figma plugin(s)`
     });
   }
 
@@ -364,11 +388,12 @@ export class BridgeServer {
     if (this.clients.size === 0) {
       throw new HttpError(409, "Chưa có plugin nào kết nối — mở plugin ASCII to Figma trong file Figma cần quét");
     }
+    const targets = this.pickClients(req);
     const requestId = crypto.randomUUID();
     this.updateResult(requestId, { status: "dispatched", action: "scan" });
-    this.broadcast("scan-ui-kit", { scope, requestId });
-    this.log(`🔍 Dispatched scan-ui-kit (${scope}) to ${this.clients.size} Figma plugin(s)!`);
-    this.send(res, 200, { success: true, requestId, dispatched: this.clients.size });
+    for (const client of targets) this.writeEvent(client, "scan-ui-kit", { scope, requestId });
+    this.log(`🔍 Dispatched scan-ui-kit (${scope}) to ${targets.length} Figma plugin(s)!`);
+    this.send(res, 200, { success: true, requestId, dispatched: targets.length });
   }
 
   readRegistry(res) {
