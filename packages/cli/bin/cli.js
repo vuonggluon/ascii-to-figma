@@ -23,6 +23,7 @@ import {
   connectScreens,
   readScreen,
   snapshotScreen,
+  colorsOfScreen,
   listTexts,
   scanUiKit,
   readTokens,
@@ -51,6 +52,7 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  colors [screen|nodeId] [--link]   Đếm layer dùng Paint Style / Variable / màu raw của một màn; --link: liên kết màu raw với Paint Style của thư viện
   text-styles <styles.json>       Tạo / cập nhật Text Style local từ danh sách [{ name, family, style, size, lineHeight }] (font phải có trong file)
   move <positions.json>           Dời nhiều màn theo key: [{ key, x, y }] (đổi bố cục canvas, không dựng lại)
   remove <nodeId>                 Xoá một node ngoài cùng trên trang (dọn phần sót của lần dựng lỗi)
@@ -85,7 +87,7 @@ const VALUE_FLAGS = {
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
-  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey', '--detail': 'detail'
+  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey', '--detail': 'detail', '--link': 'link'
 };
 
 let flags = { _: [], json: args.includes('--json') };
@@ -312,6 +314,17 @@ async function runSnapshot() {
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
+async function runColors() {
+  let registry;
+  if (flags.link) {
+    try { registry = loadRegistry(flags.registry).registry; } catch (e) { registry = undefined; } // optional: Paint Styles come from the registry
+  }
+  const result = await colorsOfScreen(flags._[0], { ...bridgeOptions(), registry, link: Boolean(flags.link) });
+  if (!result.ok) return report(result);
+  const r = result.report || {};
+  report(result, [`${result.screen}: ${r.uiRawCount ?? '?'} layer còn màu raw · ${r.boundVarLayersCount ?? 0} gắn Variable · ${r.styledLayersCount ?? 0} dùng Paint Style${result.linked !== undefined ? ` · vừa liên kết ${result.linked} màu` : ''}`]);
+}
+
 async function runTextStyles() {
   const file = flags._[0];
   if (!file) fail('Thiếu file: text-styles <styles.json> ([{ name, family, style, size, lineHeight }] hoặc { styles: [...] })');
@@ -471,6 +484,7 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'update') await guard(runUpdate);
   else if (command === 'pull') await guard(runPull);
   else if (command === 'snapshot') await guard(runSnapshot);
+  else if (command === 'colors') await guard(runColors);
   else if (command === 'link') await guard(runLink);
   else if (command === 'inspect') await guard(runInspect);
   else if (command === 'connect') await guard(runConnect);

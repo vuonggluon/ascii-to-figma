@@ -422,6 +422,24 @@ export async function snapshotScreen(target, options = {}) {
   return answer;
 }
 
+// Colors of a screen (key, node id, or the selection): how many layers use a Paint Style / Variable and how many still carry a raw color.
+// options.link: also link the raw colors to the library Paint Styles of options.registry (the plugin does it after every push; this is for hand-made frames)
+export async function colorsOfScreen(target, options = {}) {
+  const payload = { action: options.link ? "link-colors" : "inspect-colors" };
+  if (target && /^\d+:\d+$/.test(target)) payload.targetNodeId = target;
+  else if (target) payload.key = target;
+  const paintStyles = paintStyleSpecs(options.registry);
+  if (paintStyles.length) payload.paintStyles = paintStyles;
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  const answer = { ok: true, screen: result.screenName, report: result.inspectionReport };
+  if (result.linkedColors !== undefined) answer.linked = result.linkedColors;
+  if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
 export async function listScreens(options = {}) {
   const { result } = await runOnFigma({ action: "list-screens" }, options);
   if (!result.success) return summarizeResult(result);

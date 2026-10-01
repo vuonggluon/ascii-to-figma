@@ -79,6 +79,7 @@ With several plugins open (the Design System file and the file that uses it) eve
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |
 | `snapshot [screen\|nodeId] [-o file.png] [--scale N]` | `{ok, screen, file, width, height}` — PNG to look at the rendered screen |
+| `colors [screen\|nodeId] [--link]` | `{ok, screen, report:{uiRawCount, boundVarLayersCount, styledLayersCount, …}, linked?}` — how many layers still carry a raw color; `--link` links them to the library Paint Styles (a push already does it; use it on hand-made frames) |
 | `files` | `{ok, files:[name]}` — Figma files that have the plugin open (the names for `--file`) |
 | `tokens [-o file] [--pages "A,B"] [--no-survey]` | `{ok, file, variables, textStyles, paintStyles, effectStyles, fonts, pages}` — design tokens of the open file into `./ui-kit-tokens.json`: Variables (every mode, aliases resolved), Paint/Text/Effect/Grid Styles, missing fonts, and per page a survey of the colors, radii, gaps, paddings, shadows and type actually used (for a DS drawn as swatches instead of Variables) |
 | `inspect [nodeId] [--depth N] [--detail]` | `{editor, api, node}` — describes any node (no id = the selection). `--detail` adds how it looks: fills / strokes with their Style or Variable, radius, auto layout, shadow, text style, instance props — to learn a design language from finished screens |
