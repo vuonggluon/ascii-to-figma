@@ -1226,3 +1226,17 @@ test("inspect-node --detail reports how a node looks: fill with its Style, radiu
   assert.equal(card.layout.mode, "VERTICAL");
   assert.deepEqual([card.children[0].text, card.children[0].font, card.children[0].color], ["Hi", "Inter Regular 14/auto", { hex: "#111111" }]);
 });
+
+test("set-text-styles: a name listed twice in one request is created once, then updated", async () => {
+  const mock = createFigmaMock({ fonts: ["Inter::Regular"] });
+  mock.addPage("Page 1");
+  const plugin = loadPlugin(mock);
+  const style = { name: "T/One", family: "Inter", style: "Regular", size: 14, lineHeight: 20 };
+  const result = await plugin.assemble({ action: "set-text-styles", styles: [style, { ...style, size: 16 }] });
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.styles.created.join(","), "T/One");
+  assert.equal(result.styles.updated.join(","), "T/One");
+  const styles = mock.textStyles.filter(s => s.name === "T/One");
+  assert.equal(styles.length, 1, "no duplicate style");
+  assert.equal(styles[0].fontSize, 16, "the last entry wins");
+});

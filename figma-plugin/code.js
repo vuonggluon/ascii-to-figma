@@ -3948,7 +3948,7 @@ async function handleAction(payload, requestId) {
         await figma.loadFontAsync(fontName);
         let target = existing.get(spec.name);
         const isNew = !target;
-        if (!target) { target = figma.createTextStyle(); target.name = spec.name; }
+        if (!target) { target = figma.createTextStyle(); target.name = spec.name; existing.set(spec.name, target); }
         target.fontName = fontName;
         target.fontSize = Number(spec.size);
         target.lineHeight = { unit: "PIXELS", value: Number(spec.lineHeight) };
