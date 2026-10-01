@@ -32,8 +32,9 @@ function baseUrl({ host = DEFAULT_BRIDGE_HOST, port = bridgePort() } = {}) {
   return `http://${host}:${port}`;
 }
 
-async function request(method, route, { body, token, ...target } = {}) {
+async function request(method, route, { body, token, file, ...target } = {}) {
   const headers = { Authorization: `Bearer ${token}` };
+  if (file) headers["X-A2F-File"] = encodeURIComponent(String(file));
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(`${baseUrl(target)}${route}`, {
     method,
@@ -94,4 +95,12 @@ export async function runOnFigma(payload, { timeoutSec = 60, ...options } = {}) 
   if (outcome.status === "superseded") throw new Error("Yêu cầu đã bị thay bằng yêu cầu mới hơn trong hàng đợi.");
   if (outcome.status !== "done") throw new Error(`Không lấy được kết quả: ${outcome.error || outcome.status}`);
   return { response, result: outcome.result || {} };
+}
+
+// Names of the Figma files that have the plugin open ("" = an old plugin that does not report its file)
+export async function listOpenFiles(options = {}) {
+  const token = options.token ?? readBridgeToken();
+  const { status, data } = await request("GET", "/status", { ...options, token });
+  if (status !== 200) throw new Error(`Bridge từ chối (${status}): ${data.error || ""}`);
+  return data.plugins || [];
 }

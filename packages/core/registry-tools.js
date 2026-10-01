@@ -154,6 +154,8 @@ export function mergeRegistry(base, scanned) {
   const registry = { metadata, components };
   const textStyles = { ...((base && base.textStyles) || {}), ...((scanned && scanned.textStyles) || {}) };
   if (Object.keys(textStyles).length) registry.textStyles = textStyles;
+  const paintStyles = { ...((base && base.paintStyles) || {}), ...((scanned && scanned.paintStyles) || {}) };
+  if (Object.keys(paintStyles).length) registry.paintStyles = paintStyles;
   return { registry, stats };
 }
 

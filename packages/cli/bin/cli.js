@@ -25,6 +25,11 @@ import {
   snapshotScreen,
   listTexts,
   scanUiKit,
+  readTokens,
+  openFiles,
+  removeNode,
+  moveScreens,
+  setTextStyles,
   DEFAULT_REGISTRY_FILE,
   listScreens,
   deleteScreen,
@@ -46,8 +51,15 @@ Figma (cần \`npm run bridge\` + plugin đang mở):
   update <screen> --set '[{"key":"...", ...}]'
   pull [screen|nodeId] [--format ascii|json] [--keys] [--compact] [-o file]   Đọc màn hình về
   snapshot [screen|nodeId] [-o file.png] [--scale N]   Chụp màn hình ra PNG để xem kết quả
+  text-styles <styles.json>       Tạo / cập nhật Text Style local từ danh sách [{ name, family, style, size, lineHeight }] (font phải có trong file)
+  move <positions.json>           Dời nhiều màn theo key: [{ key, x, y }] (đổi bố cục canvas, không dựng lại)
+  remove <nodeId>                 Xoá một node ngoài cùng trên trang (dọn phần sót của lần dựng lỗi)
+  files                           Các file Figma đang mở plugin (dùng tên này cho --file / A2F_FILE)
+  tokens [-o file] [--pages "A,B"] [--no-survey]   Token của file đang mở → ./ui-kit-tokens.json: Variables (mọi mode), Paint/Text/Effect/Grid Style, font,
+                                  và khảo sát màu / bo góc / khoảng cách / bóng / chữ đang dùng trên từng trang (cho DS vẽ bằng swatch, không có Variables)
   connect <connectors.json>       Dây nối tĩnh: nhân bản một connector có sẵn trong file (template) giữa các node như lệnh link; chạy lại được
-  inspect [nodeId] [--depth N]    Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn
+  inspect [nodeId] [--depth N] [--detail]   Mô tả một node bất kỳ (kiểu, toạ độ, chi tiết connector/text); bỏ nodeId = node đang chọn;
+                                  --detail: cả diện mạo (màu + tên Style, viền, bo góc, auto layout, bóng, text style, thuộc tính instance) để học từ màn đã xong
   link <links.json|JSON>          Gắn prototype: tương tác chạm → màn khác, hyperlink trong text, điểm bắt đầu flow (chạy lại được)
   texts <screen> <nodeKey>        Các text layer của 1 component trên màn hình (đường dẫn cho text.<layer>)
   screens [delete <key>]          Liệt kê / xoá màn hình do công cụ quản lý
@@ -61,7 +73,7 @@ Offline:
   registry compact <registry.json> [-o file]             Danh sách component rút gọn
   spec [ascii|json|sizing|edit|commands]                 Tài liệu cú pháp cho Agent
 
-Cờ chung: --json (1 dòng JSON), -r/--registry <file> (mặc định ./ui-kit-registry.json nếu có),
+Cờ chung: --file <tên file Figma> (hoặc env A2F_FILE: bắt buộc khi có nhiều plugin mở cùng lúc), --json (1 dòng JSON), -r/--registry <file> (mặc định ./ui-kit-registry.json nếu có),
   --overrides <JSON|file>, --name, --key, --schema v1|v2, --width, --height, --no-wait, --timeout <giây>`);
 }
 
@@ -69,11 +81,11 @@ const VALUE_FLAGS = {
   '--registry': 'registry', '-r': 'registry', '--output': 'output', '-o': 'output', '--schema': 'schema',
   '--name': 'name', '--key': 'key', '--width': 'width', '--height': 'height', '--ascii': 'ascii',
   '--overrides': 'overrides', '--timeout': 'timeout', '--text': 'text', '--patch': 'patch', '--set': 'set',
-  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth'
+  '--format': 'format', '--limit': 'limit', '--scale': 'scale', '--scope': 'scope', '--depth': 'depth', '--pages': 'pages', '--file': 'file'
 };
 const BOOLEAN_FLAGS = {
   '--mcp': 'mcp', '--json': 'json', '--no-wait': 'noWait', '--keys': 'keys', '--compact': 'compact',
-  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge'
+  '--icons': 'icons', '--include-icons': 'icons', '--include-private': 'includePrivate', '--merge': 'merge', '--no-survey': 'noSurvey', '--detail': 'detail'
 };
 
 let flags = { _: [], json: args.includes('--json') };
@@ -143,7 +155,7 @@ function requireRegistry() {
   return loaded.registry;
 }
 
-const bridgeOptions = () => ({ timeoutSec: flags.timeout || 60 });
+const bridgeOptions = () => ({ timeoutSec: flags.timeout || 60, file: flags.file || process.env.A2F_FILE || undefined });
 const baseName = file => (file && file !== '-' ? path.basename(file, path.extname(file)) : undefined);
 
 // ---------------------------------------------------------------------------
@@ -241,7 +253,13 @@ async function runUpdate() {
     Object.assign(entry, parseJsonArg(flags.patch, '--patch') || {});
     set = [entry];
   }
-  const result = await updateNodes(screen, Array.isArray(set) ? set : [set], bridgeOptions());
+  let registry;
+  try {
+    registry = loadRegistry(flags.registry).registry;
+  } catch (e) {
+    registry = undefined; // optional: only used to link library Paint Styles
+  }
+  const result = await updateNodes(screen, Array.isArray(set) ? set : [set], { ...bridgeOptions(), registry });
   if (result.ok && !result.screen) result.screen = screen;
   reportRender(result);
 }
@@ -284,7 +302,7 @@ async function runConnect() {
 }
 
 async function runInspect() {
-  const result = await inspectNode(flags._[0], { ...bridgeOptions(), depth: flags.depth });
+  const result = await inspectNode(flags._[0], { ...bridgeOptions(), depth: flags.depth, detail: flags.detail });
   console.log(JSON.stringify(result.ok ? { editor: result.editor, api: result.api, node: result.node } : result, null, 2));
   if (!result.ok) process.exitCode = 1;
 }
@@ -294,8 +312,48 @@ async function runSnapshot() {
   report(result, result.ok ? [`OK ${result.screen} → ${result.file} (${result.width}×${result.height})`] : []);
 }
 
+async function runTextStyles() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: text-styles <styles.json> ([{ name, family, style, size, lineHeight }] hoặc { styles: [...] })');
+  const data = parseJsonArg(file, 'text-styles');
+  const result = await setTextStyles(Array.isArray(data) ? data : data.styles, bridgeOptions());
+  report(result, result.ok ? [`OK tạo ${result.created.length}, cập nhật ${result.updated.length} Text Style`] : []);
+}
+
+async function runMove() {
+  const file = flags._[0];
+  if (!file) fail('Thiếu file: move <positions.json> ({ positions: [{ key, x, y }] } hoặc mảng)');
+  const data = parseJsonArg(file, 'move');
+  const result = await moveScreens(Array.isArray(data) ? data : data.positions, bridgeOptions());
+  report(result, result.ok ? [`OK đã dời ${result.moved} màn${result.missing ? `, thiếu ${result.missing}` : ''}`] : []);
+}
+
+async function runRemove() {
+  if (!flags._[0]) fail('Thiếu id node: remove <nodeId> (node nằm ngoài cùng trên trang)');
+  const result = await removeNode(flags._[0], bridgeOptions());
+  report(result, result.ok ? [`OK đã xoá ${result.removed.type} "${result.removed.name}" (${result.removed.id})`] : []);
+}
+
+async function runFiles() {
+  const result = await openFiles(bridgeOptions());
+  report(result, result.ok ? (result.files.length ? result.files.map(f => `  ${f || '(plugin cũ, chưa báo tên file)'}`) : ['  (chưa có plugin nào mở)']) : []);
+}
+
+async function runTokens() {
+  const pages = flags.pages ? flags.pages.split(',').map(name => name.trim()).filter(Boolean) : undefined;
+  const result = await readTokens({ ...bridgeOptions(), output: flags.output, pages, survey: !flags.noSurvey });
+  const lines = result.ok ? [
+    `OK ${result.figmaFile} → ${result.file}`,
+    `  ${result.variables} Variable · ${result.textStyles} Text Style · ${result.paintStyles} Paint Style · ${result.effectStyles} Effect Style · ${result.gridStyles} Grid Style`,
+    ...result.collections.map(c => `  collection: ${c}`),
+    ...result.fonts.map(f => `  font: ${f}`),
+    ...result.pages.map(p => `  trang ${p}`)
+  ] : [];
+  report(result, lines);
+}
+
 async function runScan() {
-  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry });
+  const result = await scanUiKit({ scope: flags.scope || 'all', timeoutSec: flags.timeout || 300, merge: Boolean(flags.merge), registryFile: flags.registry, file: flags.file || process.env.A2F_FILE || undefined });
   const merged = result.merged ? ` (gộp: +${result.merged.added}, thay ${result.merged.replaced}, bỏ ${result.merged.removed})` : '';
   report(result, result.ok ? [`OK ${result.components} component (${result.pages ?? '?'} trang)${merged} → ${result.file}`] : []);
 }
@@ -418,6 +476,11 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   else if (command === 'connect') await guard(runConnect);
   else if (command === 'texts') await guard(runTexts);
   else if (command === 'scan') await guard(runScan);
+  else if (command === 'tokens') await guard(runTokens);
+  else if (command === 'files') await guard(runFiles);
+  else if (command === 'remove') await guard(runRemove);
+  else if (command === 'move') await guard(runMove);
+  else if (command === 'text-styles') await guard(runTextStyles);
   else if (command === 'screens') await guard(runScreens);
   else if (command === 'search') runSearch();
   else if (command === 'styles') runStyles();

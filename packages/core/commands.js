@@ -18,7 +18,7 @@ import { renderAscii } from "./ascii-renderer.js";
 import { validateLayout } from "./validator.js";
 import { assignKeys } from "./keys.js";
 import { searchRegistry, describeEntry, mergeRegistry, findTextStyleEntry, textStyleEntries } from "./registry-tools.js";
-import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken } from "./bridge-client.js";
+import { pushLayoutToBridge, runOnFigma, requestScan, waitForRenderResult, readBridgeToken, listOpenFiles } from "./bridge-client.js";
 
 export const DEFAULT_REGISTRY_FILE = "ui-kit-registry.json";
 
@@ -195,9 +195,18 @@ export function withTextStyleKeys(layout, registry) {
   return { layout: result, warnings };
 }
 
+// Paint Styles of the Design System (name, key, hex) from the registry: a file that consumes the DS as a library
+// cannot list them, so the plugin imports them by key and links raw colors to them
+export function paintStyleSpecs(registry) {
+  return Object.values((registry && registry.paintStyles) || {}).filter(style => style && style.key && style.hex)
+    .map(({ name, key, hex }) => ({ name, key, hex }));
+}
+
 export async function pushLayout(layout, options = {}) {
   const styled = withTextStyleKeys(layout, options.registry);
   layout = styled.layout;
+  const paintStyles = paintStyleSpecs(options.registry);
+  if (paintStyles.length && layout.paintStyles === undefined) layout = { ...layout, paintStyles };
   const validation = validateLayout(layout);
   if (!validation.valid) return { ok: false, errors: validation.errors, warnings: validation.warnings };
   const extra = [...(options.warnings || []), ...styled.warnings, ...validation.warnings];
@@ -220,6 +229,8 @@ export async function pushAscii(ascii, options = {}) {
 // set: [{ key: "<key or key/path>", properties?, text?, sizing?, bg?, ... }] — only these fields change
 export async function updateNodes(screenKey, set, options = {}) {
   const payload = { action: "update-nodes", key: screenKey, set };
+  const paintStyles = paintStyleSpecs(options.registry);
+  if (paintStyles.length) payload.paintStyles = paintStyles;
   const validation = validateLayout(payload);
   if (!validation.valid) return { ok: false, errors: validation.errors };
   const { result } = await runOnFigma(payload, options);
@@ -227,6 +238,8 @@ export async function updateNodes(screenKey, set, options = {}) {
 }
 
 // links: [{ screen, node?, layer?, to, trigger?: "tap" | "delay:<giây>" | "drag", action?: "back", transition?: "slide-up" }]
+// links: [{ screen, node|nodeId, layer?, to }] — screen/to are keys, or the node id ("160:15229") of a top-level frame a2f did not build; nodeId = exact layer
+// (also inside instances). Prototype links only reach frames of the same page.
 // hyperlinks: [{ screen, node, to }] (text → screen) · starts: [{ screen, name }] (flow starting points)
 export async function linkScreens({ links = [], hyperlinks = [], starts = [], reset = true } = {}, options = {}) {
   const payload = { action: "set-links", links, hyperlinks, starts, reset };
@@ -253,6 +266,7 @@ export async function connectScreens({ template, connectors = [], reset = true, 
 // Any node of the open file (id "123:456" or the current selection): type, geometry, connector/text details
 export async function inspectNode(nodeId, options = {}) {
   const payload = { action: "inspect-node", depth: options.depth || 2 };
+  if (options.detail) payload.detail = true;
   if (nodeId) payload.targetNodeId = nodeId;
   const validation = validateLayout(payload);
   if (!validation.valid) return { ok: false, errors: validation.errors };
@@ -335,6 +349,50 @@ export async function scanUiKit({ scope = "all", timeoutSec = 300, merge = false
   return answer;
 }
 
+// Figma files that have the plugin open — the names to pass as `file` when more than one is open
+export async function openFiles(options = {}) {
+  try {
+    return { ok: true, files: await listOpenFiles(options) };
+  } catch (err) {
+    throw new Error(`Không kết nối được Live Bridge (${err.cause?.code || err.message}). Hãy chạy \`npm run bridge\`.`);
+  }
+}
+
+export const DEFAULT_TOKENS_FILE = "ui-kit-tokens.json";
+
+// Design tokens of the open Figma file (Variables with every mode, Paint/Text/Effect/Grid Styles, fonts, and
+// a survey of the colors / radii / spacing / shadows / type the pages use) → ui-kit-tokens.json.
+// Only counts come back: the agent reads the file for the part it needs.
+export async function readTokens(options = {}) {
+  const payload = { action: "read-tokens" };
+  if (options.pages) payload.pages = options.pages;
+  if (options.survey === false) payload.survey = false;
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  if (!result.tokens) return { ok: false, error: "Plugin không trả về token — đóng và mở lại plugin để nạp bản mới" };
+
+  const tokens = result.tokens;
+  const file = options.output || DEFAULT_TOKENS_FILE;
+  fs.writeFileSync(file, JSON.stringify(tokens, null, 2), "utf8");
+  const answer = {
+    ok: true,
+    file,
+    figmaFile: tokens.file,
+    collections: tokens.collections.map(c => `${c.name} (${c.variables} biến, mode: ${c.modes.join("/")})`),
+    variables: tokens.variables.length,
+    paintStyles: tokens.paintStyles.length,
+    textStyles: tokens.textStyles.length,
+    effectStyles: tokens.effectStyles.length,
+    gridStyles: tokens.gridStyles.length,
+    fonts: Object.entries(tokens.fonts).map(([family, f]) => `${family}: ${f.used.join(", ")}${f.missing.length ? ` (THIẾU ${f.missing.join(", ")})` : ""}`),
+    pages: tokens.pages.map(p => (p.surveyed ? `${p.name}: ${p.nodes} node${p.truncated ? " (cắt)" : ""}, ${p.colors.length} màu` : `${p.name}: bỏ qua`))
+  };
+  if (result.warnings && result.warnings.length) answer.warnings = result.warnings;
+  return answer;
+}
+
 // Text layers of one component on a screen: [{ path, text, hidden }] — paths to use in "texts"
 export async function listTexts(screenKey, nodeKey, options = {}) {
   const payload = { action: "list-texts", key: screenKey, node: nodeKey };
@@ -366,6 +424,37 @@ export async function listScreens(options = {}) {
   const { result } = await runOnFigma({ action: "list-screens" }, options);
   if (!result.success) return summarizeResult(result);
   return { ok: true, screens: result.screens.map(s => ({ key: s.key, name: s.name, page: s.page })) };
+}
+
+// Creates / updates local Text Styles in the open file: [{ name, family, style, size, lineHeight, letterSpacing? }]
+export async function setTextStyles(styles, options = {}) {
+  const payload = { action: "set-text-styles", styles };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  const report = result.styles || {};
+  return { ok: !(report.failed && report.failed.length), created: report.created || [], updated: report.updated || [], ...(report.failed && report.failed.length ? { errors: report.failed } : {}) };
+}
+
+// Moves screens on the canvas by key: [{ key, x, y }] — no rebuild, just the new layout
+export async function moveScreens(positions, options = {}) {
+  const payload = { action: "set-positions", positions };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, { timeoutSec: 120, ...options });
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, moved: result.moved, missing: result.missing, ...(result.warnings && result.warnings.length ? { warnings: result.warnings } : {}) };
+}
+
+// Removes one loose top-level node (leftover of a failed build) by id
+export async function removeNode(nodeId, options = {}) {
+  const payload = { action: "remove-node", targetNodeId: nodeId };
+  const validation = validateLayout(payload);
+  if (!validation.valid) return { ok: false, errors: validation.errors };
+  const { result } = await runOnFigma(payload, options);
+  if (!result.success) return summarizeResult(result);
+  return { ok: true, removed: result.removed };
 }
 
 export async function deleteScreen(key, options = {}) {

@@ -268,3 +268,71 @@ test("CLI --json: push ASCII with overrides, update by key, pull with keys, scre
   assert.ok(mock.nodes.size > 0);
   await detach();
 });
+
+test("with several plugins open, requests are routed by file name and untargeted ones are refused", async () => {
+  const open = file => {
+    const box = { text: "", controller: new AbortController() };
+    fetch(`${base}/events?file=${encodeURIComponent(file)}`, { signal: box.controller.signal })
+      .then(async res => { for await (const chunk of res.body) box.text += Buffer.from(chunk).toString(); })
+      .catch(() => {});
+    return box;
+  };
+  const until = async (check) => { for (let i = 0; i < 100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 20)); };
+  const ds = open("Coca - Project Management");
+  const app = open("Untitled");
+  await until(() => bridge.clients.size === 2);
+  assert.equal(bridge.clients.size, 2);
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+
+  assert.equal((await post("/render", layout, auth)).status, 409, "two plugins and no target: refused, nothing is built anywhere");
+  assert.equal((await post("/scan", { scope: "all" }, auth)).status, 409);
+  assert.equal((await post("/render", layout, { ...auth, "X-A2F-File": "Nope" })).status, 409);
+
+  const sent = await post("/render", layout, { ...auth, "X-A2F-File": "untitled" });
+  assert.equal(sent.status, 200, "a part of the name is enough");
+  await until(() => app.text.includes("event: assemble-layout"));
+  assert.match(app.text, /event: assemble-layout/);
+  assert.doesNotMatch(ds.text, /event: assemble-layout/, "the other file's plugin gets nothing");
+
+  const status = await (await fetch(`${base}/status`, { headers: auth })).json();
+  assert.deepEqual(status.plugins.sort(), ["Coca - Project Management", "Untitled"]);
+
+  ds.controller.abort();
+  app.controller.abort();
+  await until(() => bridge.clients.size === 0);
+});
+
+test("CLI files lists the open plugins; --file and A2F_FILE name the target, an unknown file is refused", async () => {
+  const { detach } = await attachPlugin();
+  const cli = new URL("../../cli/bin/cli.js", import.meta.url).pathname;
+  const run = (env, ...cliArgs) => new Promise(resolve => {
+    const child = spawn(process.execPath, [cli, ...cliArgs, "--json"], { cwd: tmpDir, env: { ...process.env, BRIDGE_PORT: String(bridge.port), BRIDGE_TOKEN: TOKEN, ...env } });
+    let stdout = "";
+    child.stdout.on("data", d => (stdout += d));
+    child.on("close", code => resolve({ code, json: JSON.parse(stdout.trim().split("\n").pop()) }));
+  });
+
+  const files = await run({}, "files");
+  assert.equal(files.code, 0, JSON.stringify(files.json));
+  assert.deepEqual(files.json.files, [""], "the stand-in plugin reports no file name, like an old plugin");
+
+  const byFlag = await run({}, "screens", "--file", "Nope");
+  assert.equal(byFlag.code, 1);
+  assert.match(byFlag.json.error, /Không có plugin nào đang mở trong file "nope"/);
+  const byEnv = await run({ A2F_FILE: "Nope" }, "screens");
+  assert.equal(byEnv.code, 1);
+  assert.match(byEnv.json.error, /Không có plugin nào đang mở trong file "nope"/);
+
+  assert.equal((await run({}, "screens")).code, 0, "no target + one plugin: goes through");
+  await detach();
+});
+
+test("a malformed X-A2F-File header is a 400, not an internal error", async () => {
+  const { detach } = await attachPlugin();
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const res = await post("/render", layout, { ...auth, "X-A2F-File": "%E0%A4%A" });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /X-A2F-File/);
+  assert.equal((await post("/scan", { scope: "all" }, { ...auth, "X-A2F-File": "%" })).status, 400);
+  await detach();
+});

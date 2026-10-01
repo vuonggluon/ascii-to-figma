@@ -39,7 +39,7 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
    {"type":"ROW","gap":16,"children":[{"componentName":"Card","key":"o1001","properties":{"Title":"Order 1001"}}]}]}}
 ```
 
-- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius` (n, or `[tl, tr, br, bl]` e.g. a bottom sheet `[16,16,0,0]`), `strokeColor`, `clipsContent` (default: only containers with `cornerRadius` clip, so kit cards' outside borders/shadows are not cut), `sizing`, `children`.
+- Containers: `type` CONTAINER | ROW | COLUMN, `name`, `key`, `direction`, `gap`, `padding` [top,right,bottom,left], `alignItems` START|CENTER|END|BASELINE|STRETCH, `justifyContent` START|CENTER|END|SPACE_BETWEEN, `bg`, `cornerRadius` (n, or `[tl, tr, br, bl]` e.g. a bottom sheet `[16,16,0,0]`), `strokeColor` (+ `strokeWeight`), `shadow` (`{x,y,blur,spread?,color:"#RRGGBBAA"}`, one drop shadow), `clipsContent` (default: only containers with `cornerRadius` clip, so kit cards' outside borders/shadows are not cut), `sizing`, `children`.
 - Components: `componentName` (exact UI Kit name), `key`, `nodeId` (only for duplicated names), `properties` (props and variants, e.g. `{"Size":"Large","Label":"Save"}`), `sizing`, `texts` (`{"<layer path>": "text"}`, see `ascii`), `tint` (recolor an icon: `"#F59E0B"`), `name` (layer name, e.g. so a component's text paths read `Company/Label`), `isFallback: true` (plugin placeholder on purpose).
 - Text: `type: "TEXT"`, `text`, `textStyle` (a Text Style of the file, e.g. `"Caption large/Medium"` — see `a2f styles`; it sets font, size, line height, so `fontSize`/`fontWeight` are then ignored), or `fontSize`, `fontWeight`; `color`, `textAlign`. Raw texts whose font/weight/size exactly match a Text Style are linked to it after each push; the others are reported (`screen.linkTextStyles: false` turns this off).
 - Colors: `#RRGGBB`, or `#RRGGBBAA` for a translucent fill (dim overlay behind a sheet).
@@ -68,6 +68,8 @@ Schema v2.0 (what `compile` produces and `pull --format json` returns):
 
 Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 
+With several plugins open (the Design System file and the file that uses it) every Figma command needs `--file <name>` (or `A2F_FILE`; a part of the name is enough), otherwise the bridge refuses it and nothing is built anywhere. `a2f files` lists the open ones.
+
 | Command | Returns |
 | --- | --- |
 | `scan [--scope all\|page\|selection] [--merge]` | `{ok, components, pages, file, warnings, merged}` — scans the file open in the plugin into `./ui-kit-registry.json`; run it first. `--merge` keeps the registry and adds/replaces what was scanned (a board of local components) |
@@ -77,6 +79,13 @@ Add `--json` for one line of JSON; exit code 1 when `ok` is false.
 | `update <screen> <nodeKey> Prop=Value ... [--text T] [--patch JSON]` / `--set JSON` | same as push, plus `notFound` |
 | `pull [screen\|nodeId] [--keys] [--format json] [-o file]` | `{ok, screen, ascii \| layout, jsonOnly, warnings}` |
 | `snapshot [screen\|nodeId] [-o file.png] [--scale N]` | `{ok, screen, file, width, height}` — PNG to look at the rendered screen |
+| `files` | `{ok, files:[name]}` — Figma files that have the plugin open (the names for `--file`) |
+| `tokens [-o file] [--pages "A,B"] [--no-survey]` | `{ok, file, variables, textStyles, paintStyles, effectStyles, fonts, pages}` — design tokens of the open file into `./ui-kit-tokens.json`: Variables (every mode, aliases resolved), Paint/Text/Effect/Grid Styles, missing fonts, and per page a survey of the colors, radii, gaps, paddings, shadows and type actually used (for a DS drawn as swatches instead of Variables) |
+| `inspect [nodeId] [--depth N] [--detail]` | `{editor, api, node}` — describes any node (no id = the selection). `--detail` adds how it looks: fills / strokes with their Style or Variable, radius, auto layout, shadow, text style, instance props — to learn a design language from finished screens |
+| `text-styles <styles.json>` | `{ok, created, updated, errors}` — creates / updates local Text Styles of the open file from `[{name, family, style, size, lineHeight, letterSpacing?}]` (a file that cannot edit its library's styles can carry its own font) |
+| `move <positions.json>` | `{ok, moved, missing}` — moves screens on the canvas by key, `[{key, x, y}]` (no rebuild) |
+| `remove <nodeId>` | `{ok, removed:{id,name,type}}` — deletes one loose top-level node of the page (leftover of a failed build); refuses a node inside a frame, or one whose main components still have instances elsewhere |
+| `link <links.json\|JSON>` | `{ok, links, hyperlinks, starts, cleared, missing}` — prototype interactions `[{screen, node\|nodeId, to, trigger?}]`. `screen` / `to` may be the node id (`160:15229`) of a top-level frame a2f did not build; `nodeId` is an exact layer, also inside an instance. Links only reach frames of the same page |
 | `texts <screen> <nodeKey>` | `{ok, texts:[{path,text,hidden}]}` — text layers of a placed component |
 | `screens [delete <key>]` | `{ok, screens:[{key,name,page}]}` |
 | `compile <file.ascii> [--overrides] [-o]` / `preview <file.json> [--keys]` / `validate <file.json>` | offline |

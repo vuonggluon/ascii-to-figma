@@ -12,7 +12,7 @@ const CONTAINER_TYPES = new Set(["SCREEN", "CONTAINER", "ROW", "COLUMN", "FRAME"
 const DIRECTIONS = new Set(["HORIZONTAL", "VERTICAL"]);
 const ALIGN_ITEMS = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "BASELINE", "STRETCH"]);
 const JUSTIFY_CONTENT = new Set(["START", "FLEX_START", "MIN", "CENTER", "END", "FLEX_END", "MAX", "SPACE_BETWEEN"]);
-const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors"]);
+const ACTIONS = new Set(["inspect-colors", "link-colors", "list-screens", "delete-screen", "read-screen", "update-nodes", "snapshot", "list-texts", "set-links", "inspect-node", "set-connectors", "read-tokens", "remove-node", "set-positions", "set-text-styles"]);
 const HEX_COLOR = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const NODE_ID = /^\d+:\d+$/;
 const MAX_DEPTH = 40;
@@ -133,6 +133,16 @@ function validateContainerProps(spec, path, report) {
   }
   validateColor(spec.bg, `${path}.bg`, report);
   validateColor(spec.strokeColor, `${path}.strokeColor`, report);
+  if (spec.shadow !== undefined) {
+    if (!isObject(spec.shadow)) report.error(`${path}.shadow phải là {x, y, blur, spread?, color}`);
+    else {
+      for (const field of ["x", "y", "blur", "spread"]) {
+        if (spec.shadow[field] !== undefined && !Number.isFinite(spec.shadow[field])) report.error(`${path}.shadow.${field} phải là số`);
+      }
+      validateColor(spec.shadow.color, `${path}.shadow.color`, report);
+      if (spec.shadow.color === undefined) report.error(`${path}.shadow cần "color" (#RRGGBB hoặc #RRGGBBAA)`);
+    }
+  }
   if (spec.clipsContent !== undefined && typeof spec.clipsContent !== "boolean") {
     report.error(`${path}.clipsContent phải là true/false`);
   }
@@ -377,6 +387,12 @@ export function validateLayout(payload) {
     return done(null);
   }
 
+  if (payload.paintStyles !== undefined) {
+    if (!Array.isArray(payload.paintStyles) || !payload.paintStyles.every(st => isObject(st) && typeof st.key === "string" && st.key && typeof st.name === "string")) {
+      report.error(`paintStyles phải là mảng {name, key, hex} (Paint Style của thư viện)`);
+    }
+  }
+
   if (payload.action !== undefined) {
     if (!ACTIONS.has(payload.action)) report.error(`action ${JSON.stringify(payload.action)} không hỗ trợ (${[...ACTIONS].join(" | ")})`);
     if (payload.targetNodeId !== undefined && !NODE_ID.test(String(payload.targetNodeId))) {
@@ -386,8 +402,25 @@ export function validateLayout(payload) {
       report.error(`key ${JSON.stringify(payload.key)} không hợp lệ`);
     }
     if (payload.action === "delete-screen" && payload.key === undefined) report.error(`delete-screen cần "key"`);
+    if (payload.action === "set-positions") {
+      if (!Array.isArray(payload.positions) || !payload.positions.every(p => isObject(p) && typeof p.key === "string" && Number.isFinite(p.x) && Number.isFinite(p.y))) {
+        report.error(`set-positions cần "positions": [{ key, x, y }]`);
+      }
+    }
+    if (payload.action === "set-text-styles") {
+      const ok = Array.isArray(payload.styles) && payload.styles.length > 0 && payload.styles.every(st => isObject(st) && typeof st.name === "string" && st.name && typeof st.family === "string" && typeof st.style === "string" && Number.isFinite(st.size) && Number.isFinite(st.lineHeight));
+      if (!ok) report.error(`set-text-styles cần "styles": [{ name, family, style, size, lineHeight }]`);
+    }
+    if (payload.action === "remove-node" && payload.targetNodeId === undefined) report.error(`remove-node cần "targetNodeId"`);
     if (payload.action === "list-texts" && (payload.key === undefined || typeof payload.node !== "string" || !payload.node)) {
       report.error(`list-texts cần "key" (màn hình) và "node" (key của component)`);
+    }
+    if (payload.action === "inspect-node" && payload.detail !== undefined && typeof payload.detail !== "boolean") report.error(`detail phải là true/false`);
+    if (payload.action === "read-tokens") {
+      if (payload.pages !== undefined && !(Array.isArray(payload.pages) && payload.pages.every(p => typeof p === "string" && p))) {
+        report.error(`pages phải là mảng tên trang (chuỗi)`);
+      }
+      if (payload.survey !== undefined && typeof payload.survey !== "boolean") report.error(`survey phải là true/false`);
     }
     if (payload.action === "update-nodes") validateUpdateSet(payload, report);
     if (payload.action === "set-links") validateLinks(payload, report);

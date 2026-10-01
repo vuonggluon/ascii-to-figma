@@ -124,3 +124,32 @@ test('set-connectors: cần template là id node và các dây có "to"', () => 
   assert.equal(bad.valid, false);
   assert.ok(bad.errors.some(e => e.includes('template')));
 });
+
+test("container shadow needs a color and numeric offsets", () => {
+  const withShadow = shadow => validateLayout(tree([{ type: "CONTAINER", bg: "#FFFFFF", shadow, children: [{ type: "TEXT", text: "x" }] }]));
+  assert.equal(withShadow({ x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" }).valid, true);
+  assert.ok(withShadow({ x: 0, y: 4, blur: 12 }).errors.some(e => e.includes("shadow cần")), "no color");
+  assert.ok(withShadow({ x: "0", y: 4, blur: 12, color: "#000" }).errors.some(e => e.includes("shadow.x")));
+  assert.ok(withShadow("soft").errors.some(e => e.includes("shadow phải là")));
+});
+
+test("set-positions, set-text-styles, remove-node, inspect detail and paintStyles are validated", () => {
+  assert.equal(validateLayout({ action: "set-positions", positions: [{ key: "a", x: 1, y: 2 }] }).valid, true);
+  assert.equal(validateLayout({ action: "set-positions", positions: [{ key: "a", x: 1 }] }).valid, false);
+  assert.equal(validateLayout({ action: "set-positions" }).valid, false);
+
+  const style = { name: "T/One", family: "Inter", style: "Regular", size: 14, lineHeight: 20 };
+  assert.equal(validateLayout({ action: "set-text-styles", styles: [style] }).valid, true);
+  assert.equal(validateLayout({ action: "set-text-styles", styles: [] }).valid, false);
+  assert.equal(validateLayout({ action: "set-text-styles", styles: [{ ...style, size: "14" }] }).valid, false);
+
+  assert.equal(validateLayout({ action: "remove-node", targetNodeId: "12:34" }).valid, true);
+  assert.equal(validateLayout({ action: "remove-node" }).valid, false);
+  assert.equal(validateLayout({ action: "remove-node", targetNodeId: "abc" }).valid, false);
+
+  assert.equal(validateLayout({ action: "inspect-node", detail: true }).valid, true);
+  assert.equal(validateLayout({ action: "inspect-node", detail: "yes" }).valid, false);
+
+  assert.equal(validateLayout({ action: "update-nodes", key: "a", set: [{ key: "n", text: "x" }], paintStyles: [{ name: "Blue", key: "k1", hex: "#0062FF" }] }).valid, true);
+  assert.equal(validateLayout({ action: "update-nodes", key: "a", set: [{ key: "n", text: "x" }], paintStyles: [{ name: "Blue" }] }).valid, false);
+});

@@ -1066,3 +1066,196 @@ test("scan lists text layers of every variant, not only the default one", async 
   await plugin.send({ type: "scan-ui-kit", options: { scope: "all" } });
   assert.deepEqual(mock.lastMessage("ui-kit-scanned").registry.components.Avatar.texts, { SM: "SM" });
 });
+
+test("read-tokens: Variables with modes and aliases, Text Styles, fonts and a per-page survey", async () => {
+  const { mock, plugin } = designSystem();
+  const brand = mock.addVariable({ name: "brand/500", color: "#0072DE" });
+  const text = mock.addVariable({ name: "text/primary", aliasOf: brand });
+  mock.collections.push({ id: "VariableCollectionId:1", name: "Colors", modes: [{ modeId: "1:0", name: "Light" }], defaultModeId: "1:0", variableIds: [brand.id, text.id] });
+  for (const v of [brand, text]) v.variableCollectionId = "VariableCollectionId:1";
+  mock.addTextStyle({ name: "Title", family: "Urbanist", style: "Bold", size: 16, lineHeight: 20 });
+
+  const swatches = mock.addPage("Design Style");
+  const card = mock.addFrame(swatches, { name: "Card", width: 100, height: 40 });
+  card.fills = [{ type: "SOLID", color: hex("#0072DE"), boundVariables: { color: { type: "VARIABLE_ALIAS", id: brand.id } } }];
+  card.cornerRadius = 12;
+  mock.addFrame(swatches, { name: "Card 2", width: 100, height: 40 }).fills = [{ type: "SOLID", color: hex("#0072DE") }];
+  mock.addPage("Screens");
+
+  const result = await plugin.assemble({ action: "read-tokens", pages: ["Design Style"] });
+  assert.equal(result.success, true, result.error);
+  const { tokens } = result;
+
+  assert.deepEqual(tokens.collections, [{ name: "Colors", modes: ["Light"], defaultMode: "Light", variables: 2 }]);
+  const alias = tokens.variables.find(v => v.name === "text/primary");
+  assert.equal(alias.values.Light, "#0072DE", "alias resolved to the final color");
+  assert.equal(alias.aliases.Light, "brand/500");
+
+  assert.deepEqual(tokens.textStyles.map(s => [s.name, s.fontFamily, s.fontStyle, s.fontSize, s.lineHeight]), [["Title", "Urbanist", "Bold", 16, "20px"]]);
+
+  const design = tokens.pages.find(p => p.name === "Design Style");
+  const screens = tokens.pages.find(p => p.name === "Screens");
+  assert.equal(screens.surveyed, false, "pages outside --pages are only listed");
+  assert.equal(design.surveyed, true);
+  const blue = design.colors.find(c => c.hex === "#0072DE");
+  assert.equal(blue.count, 2);
+  assert.deepEqual(blue.variable, ["brand/500"], "only the bound fill names its Variable");
+  assert.deepEqual(design.radii, { 12: 1 });
+});
+
+test("read-tokens validates its options", async () => {
+  const { validateLayout } = await import("../validator.js");
+  assert.equal(validateLayout({ action: "read-tokens", pages: ["A", "B"], survey: false }).valid, true);
+  assert.equal(validateLayout({ action: "read-tokens", pages: "A" }).valid, false);
+  assert.equal(validateLayout({ action: "read-tokens", survey: "no" }).valid, false);
+});
+
+test("raw colors link to Paint Styles of a library, imported by key from payload.paintStyles", async () => {
+  const { mock, plugin } = designSystem();
+  const blue = mock.addPaintStyle({ name: "Blue", color: "#0062FF", remote: true });
+  const layout = screenTree([{ type: "CONTAINER", name: "Blue box", bg: "#0062FF", children: [] }, { type: "CONTAINER", name: "Odd box", bg: "#123456", children: [] }]);
+
+  const plain = await plugin.assemble(JSON.parse(JSON.stringify(layout)));
+  assert.equal(plain.success, true, plain.error);
+  const plainRoot = mock.nodes.get(plain.screenId);
+  assert.equal(plainRoot.children.find(n => n.name === "Blue box").fillStyleId, "", "no paintStyles in the payload → stays raw");
+
+  const linked = await plugin.assemble({ ...layout, screen: { ...layout.screen, name: "Linked" }, paintStyles: [{ name: "Blue", key: blue.key, hex: "#0062FF" }] });
+  assert.equal(linked.success, true, linked.error);
+  const root = mock.nodes.get(linked.screenId);
+  assert.equal(root.children.find(n => n.name === "Blue box").fillStyleId, blue.id);
+  assert.equal(root.children.find(n => n.name === "Odd box").fillStyleId, "", "no style within tolerance → stays raw");
+});
+
+test("scan records Paint Styles (name, key, hex) and a merged scan keeps them", async () => {
+  const { mergeRegistry } = await import("../registry-tools.js");
+  const base = { metadata: { fileName: "DS" }, components: {}, paintStyles: { Blue: { name: "Blue", key: "k1", hex: "#0062FF" } } };
+  const scanned = { metadata: { fileName: "App", scope: "page", pageNames: ["P"] }, components: { "QLBT/Header": { id: "1:2" } } };
+  const { registry } = mergeRegistry(base, scanned);
+  assert.deepEqual(registry.paintStyles, base.paintStyles);
+  assert.equal(registry.components["QLBT/Header"].fileName, "App");
+});
+
+test("set-text-styles creates local styles, updates same-named ones in place, and reports fonts the file lacks", async () => {
+  const mock = createFigmaMock({ fonts: ["Inter::Regular", "Be Vietnam Pro::Regular", "Be Vietnam Pro::SemiBold"] });
+  mock.addPage("Page 1");
+  const plugin = loadPlugin(mock);
+  const styles = [
+    { name: "BVP/Paragraph", family: "Be Vietnam Pro", style: "Regular", size: 14, lineHeight: 22 },
+    { name: "BVP/Title", family: "Be Vietnam Pro", style: "Semi Bold", size: 16, lineHeight: 24 }, // "Semi Bold" = the installed "SemiBold"
+    { name: "BVP/Display", family: "Be Vietnam Pro", style: "Black", size: 80, lineHeight: 96 }
+  ];
+  const first = await plugin.assemble({ action: "set-text-styles", styles });
+  assert.equal(first.success, true, first.error);
+  assert.equal(first.styles.created.join(","), "BVP/Paragraph,BVP/Title");
+  assert.equal(first.styles.failed.length, 1);
+  assert.match(first.styles.failed[0], /Black/);
+  const title = mock.textStyles.find(s => s.name === "BVP/Title");
+  assert.equal(title.fontName.family, "Be Vietnam Pro");
+  assert.equal(title.fontName.style, "SemiBold");
+  assert.equal(title.lineHeight.value, 24);
+
+  const second = await plugin.assemble({ action: "set-text-styles", styles: [{ ...styles[0], size: 15 }] });
+  assert.equal(second.styles.updated.join(","), "BVP/Paragraph");
+  assert.equal(mock.textStyles.filter(s => s.name === "BVP/Paragraph").length, 1, "same name: updated, not duplicated");
+  assert.equal(mock.textStyles.find(s => s.name === "BVP/Paragraph").fontSize, 15);
+});
+
+test("container shadow becomes one drop shadow and goes away when the layout drops it", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = screenTree([{ type: "CONTAINER", key: "toast", name: "Toast", bg: "#FFFFFF", shadow: { x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" }, children: [{ componentName: "Avatar" }] }], { key: "shadow-demo" });
+  const first = await plugin.assemble(layout);
+  assert.equal(first.success, true, first.error);
+  const toast = byId(mock, first.screenId).children[0];
+  assert.equal(toast.effects.length, 1);
+  const [effect] = toast.effects;
+  assert.deepEqual([effect.type, effect.offset.x, effect.offset.y, effect.radius, effect.spread, effect.visible], ["DROP_SHADOW", 0, 4, 12, 1, true]);
+  assert.ok(Math.abs(effect.color.a - 0x40 / 255) < 1e-9, "the alpha of #RRGGBBAA is kept");
+
+  delete layout.layout.children[0].shadow;
+  await plugin.assemble(layout);
+  assert.equal(toast.effects.length, 0);
+});
+
+test("set-positions moves screens by key and counts the ones it cannot find", async () => {
+  const { mock, plugin } = designSystem();
+  const a = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { key: "a" }));
+  const result = await plugin.assemble({ action: "set-positions", positions: [{ key: "a", x: 500, y: 600 }, { key: "nope", x: 1, y: 2 }] });
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual([result.moved, result.missing], [1, 1]);
+  assert.deepEqual([byId(mock, a.screenId).x, byId(mock, a.screenId).y], [500, 600]);
+  assert.ok(result.warnings.some(w => w.includes("nope")));
+});
+
+test("remove-node deletes a loose top-level node and forgets its screen key; nested or unknown nodes are refused", async () => {
+  const { mock, plugin } = designSystem();
+  const keep = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { key: "keep" }));
+  const loose = await plugin.assemble(screenTree([{ componentName: "Avatar" }], { key: "loose" }));
+
+  const nested = await plugin.assemble({ action: "remove-node", targetNodeId: byId(mock, keep.screenId).children[0].id });
+  assert.equal(nested.success, false);
+  assert.match(nested.error, /không nằm trực tiếp trên trang/);
+  assert.equal((await plugin.assemble({ action: "remove-node", targetNodeId: "999:1" })).success, false);
+
+  const removed = await plugin.assemble({ action: "remove-node", targetNodeId: loose.screenId });
+  assert.equal(removed.success, true, removed.error);
+  assert.deepEqual(removed.removed, { id: loose.screenId, name: "Test Screen", type: "FRAME" });
+  assert.equal(byId(mock, loose.screenId).removed, true);
+  assert.equal(byId(mock, keep.screenId).removed, false);
+  assert.deepEqual((await plugin.assemble({ action: "list-screens" })).screens.map(s => s.key), ["keep"]);
+});
+
+test("inspect-node --detail reports how a node looks: fill with its Style, radius, layout, shadow and text font", async () => {
+  const { mock, plugin } = designSystem();
+  const surface = mock.addPaintStyle({ name: "Surface", color: "#FFFFFF" });
+  const pushed = await plugin.assemble(screenTree([{
+    type: "CONTAINER", name: "Card", bg: "#FFFFFF", cornerRadius: 12, shadow: { x: 0, y: 2, blur: 8, color: "#0000001A" },
+    children: [{ type: "TEXT", text: "Hi", fontSize: 14, color: "#111111" }]
+  }], { key: "look" }));
+  assert.equal(pushed.success, true, pushed.error);
+
+  const plain = await plugin.assemble({ action: "inspect-node", targetNodeId: pushed.screenId, depth: 3 });
+  assert.equal(plain.node.children[0].effects, undefined, "without --detail the answer stays small");
+
+  const detail = await plugin.assemble({ action: "inspect-node", targetNodeId: pushed.screenId, depth: 3, detail: true });
+  assert.equal(detail.success, true, detail.error);
+  const [card] = detail.node.children;
+  assert.deepEqual(card.fill, { paints: [{ hex: "#FFFFFF" }], style: surface.name }, "the Paint Style the raw color was linked to");
+  assert.equal(card.radius, 12);
+  assert.deepEqual(card.effects, ["DROP_SHADOW 0,2 blur 8 spread 0 #0000001A"]);
+  assert.equal(card.layout.mode, "VERTICAL");
+  assert.deepEqual([card.children[0].text, card.children[0].font, card.children[0].color], ["Hi", "Inter Regular 14/auto", { hex: "#111111" }]);
+});
+
+test("set-text-styles: a name listed twice in one request is created once, then updated", async () => {
+  const mock = createFigmaMock({ fonts: ["Inter::Regular"] });
+  mock.addPage("Page 1");
+  const plugin = loadPlugin(mock);
+  const style = { name: "T/One", family: "Inter", style: "Regular", size: 14, lineHeight: 20 };
+  const result = await plugin.assemble({ action: "set-text-styles", styles: [style, { ...style, size: 16 }] });
+  assert.equal(result.success, true, result.error);
+  assert.equal(result.styles.created.join(","), "T/One");
+  assert.equal(result.styles.updated.join(","), "T/One");
+  const styles = mock.textStyles.filter(s => s.name === "T/One");
+  assert.equal(styles.length, 1, "no duplicate style");
+  assert.equal(styles[0].fontSize, 16, "the last entry wins");
+});
+
+test("pull writes a container's single drop shadow back, so a pulled layout pushes without losing it", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = screenTree([
+    { type: "CONTAINER", key: "toast", name: "Toast", bg: "#FFFFFF", shadow: { x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" }, children: [{ componentName: "Avatar" }] },
+    { type: "CONTAINER", key: "flat", name: "Flat", bg: "#FFFFFF", children: [{ componentName: "Avatar" }] }
+  ], { key: "pull-shadow" });
+  const pushed = await plugin.assemble(layout);
+  assert.equal(pushed.success, true, pushed.error);
+
+  const read = await plugin.assemble({ action: "read-screen", key: "pull-shadow" });
+  const [toast, flat] = read.layout.layout.children;
+  assert.deepEqual(JSON.parse(JSON.stringify(toast.shadow)), { x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" });
+  assert.equal(flat.shadow, undefined);
+
+  const again = await plugin.assemble({ ...read.layout, screen: { ...read.layout.screen, key: "pull-shadow" } });
+  assert.equal(again.success, true, again.error);
+  assert.equal(byId(mock, pushed.screenId).children[0].effects.length, 1, "the shadow survives pull → push");
+});
