@@ -1240,3 +1240,22 @@ test("set-text-styles: a name listed twice in one request is created once, then 
   assert.equal(styles.length, 1, "no duplicate style");
   assert.equal(styles[0].fontSize, 16, "the last entry wins");
 });
+
+test("pull writes a container's single drop shadow back, so a pulled layout pushes without losing it", async () => {
+  const { mock, plugin } = designSystem();
+  const layout = screenTree([
+    { type: "CONTAINER", key: "toast", name: "Toast", bg: "#FFFFFF", shadow: { x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" }, children: [{ componentName: "Avatar" }] },
+    { type: "CONTAINER", key: "flat", name: "Flat", bg: "#FFFFFF", children: [{ componentName: "Avatar" }] }
+  ], { key: "pull-shadow" });
+  const pushed = await plugin.assemble(layout);
+  assert.equal(pushed.success, true, pushed.error);
+
+  const read = await plugin.assemble({ action: "read-screen", key: "pull-shadow" });
+  const [toast, flat] = read.layout.layout.children;
+  assert.deepEqual(JSON.parse(JSON.stringify(toast.shadow)), { x: 0, y: 4, blur: 12, spread: 1, color: "#00000040" });
+  assert.equal(flat.shadow, undefined);
+
+  const again = await plugin.assemble({ ...read.layout, screen: { ...read.layout.screen, key: "pull-shadow" } });
+  assert.equal(again.success, true, again.error);
+  assert.equal(byId(mock, pushed.screenId).children[0].effects.length, 1, "the shadow survives pull → push");
+});

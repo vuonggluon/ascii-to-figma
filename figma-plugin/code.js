@@ -2558,6 +2558,14 @@ function compact(object) {
   return object;
 }
 
+// One visible drop shadow round-trips as `shadow`; any other combination of effects has no layout field
+function readShadow(node) {
+  const effects = Array.isArray(node.effects) ? node.effects.filter(e => e.visible !== false) : [];
+  if (effects.length !== 1 || effects[0].type !== "DROP_SHADOW") return undefined;
+  const effect = effects[0];
+  return compact({ x: round2(effect.offset.x), y: round2(effect.offset.y), blur: round2(effect.radius), spread: effect.spread ? round2(effect.spread) : undefined, color: hexAlpha(effect.color) });
+}
+
 function readCornerRadius(node) {
   if (typeof node.cornerRadius === "number") return node.cornerRadius > 0 ? round2(node.cornerRadius) : undefined;
   const radii = ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"].map(k => round2(node[k] || 0));
@@ -2707,6 +2715,7 @@ async function serializeNodeInner(node, parent, budget, options) {
       bg: solidHex(node.fills),
       cornerRadius: readCornerRadius(node),
       strokeColor: solidHex(node.strokes),
+      shadow: readShadow(node),
       clipsContent: typeof node.clipsContent === "boolean" && node.clipsContent !== defaultClipsContent(node) ? node.clipsContent : undefined,
       sizing: readSizing(node, parent)
     });
