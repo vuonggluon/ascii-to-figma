@@ -8,7 +8,7 @@
 //   `payload`, `__messages`, `__ui` or `__html__`.
 // ============================================================================
 
-figma.showUI(__html__, { width: 330, height: 320, themeColors: true });
+figma.showUI(__html__, { width: 280, height: 90, themeColors: true }); // status only; the UI resizes itself to its content
 
 const BASE_FONT_FAMILY = "Inter";
 const DEFAULT_SCREEN_BG = "#F8FAFC";
@@ -363,29 +363,6 @@ async function resolveTargetNode(nodeId) {
     warn(`Không tìm thấy node ${nodeId} → dùng layer đang chọn`);
   }
   return figma.currentPage.selection[0] || null;
-}
-
-async function handleLinkColors(options) {
-  assemblyWarnings = [];
-  try {
-    const target = await resolveTargetNode(options.nodeId);
-    if (!target) {
-      figma.ui.postMessage({ type: "link-colors-complete", success: false, error: "Vui lòng chọn một frame màn hình để chuẩn hóa màu." });
-      return;
-    }
-    await loadColorLibrary();
-    const stats = await linkColors(target);
-    figma.ui.postMessage({
-      type: "link-colors-complete",
-      success: true,
-      updatedCount: stats.updated,
-      skippedInstances: stats.skippedInstances,
-      nodeName: target.name,
-      warnings: assemblyWarnings.slice()
-    });
-  } catch (e) {
-    figma.ui.postMessage({ type: "link-colors-complete", success: false, error: errorMessage(e), warnings: assemblyWarnings.slice() });
-  }
 }
 
 // ----------------------------------------------------------------------------
@@ -4305,8 +4282,6 @@ figma.ui.onmessage = async (msg) => {
     figma.ui.postMessage({ type: "file-info", name: figma.root.name });
   } else if (msg.type === "assemble-layout") {
     await handleAssembleLayout(msg.payload);
-  } else if (msg.type === "link-colors") {
-    await handleLinkColors(msg.options || {});
   } else if (msg.type === "resize") {
     if (typeof msg.width === "number" && typeof msg.height === "number") {
       figma.ui.resize(msg.width, msg.height);

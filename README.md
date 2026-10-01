@@ -27,7 +27,7 @@ ascii-to-figma/
 ├── figma-plugin/                      # Plugin Figma chính thức
 │   ├── manifest.json                  # Manifest (documentAccess: dynamic-page, chỉ cho phép localhost:4848)
 │   ├── code.js                        # Controller trong Plugin Sandbox (Scan, AutoLayout Engine, Color linking)
-│   └── ui.html                        # Giao diện Plugin (Live Bridge, Assembler, Scanner, danh sách cảnh báo)
+│   └── ui.html                        # Cửa sổ nhỏ chỉ đọc: trạng thái Live Bridge, tên file, vài thông báo gần nhất và cảnh báo từ agent (mọi thao tác chạy từ CLI)
 ├── packages/
 │   ├── core/                          # Thư viện lõi (Node >= 18, không dependency)
 │   │   ├── ascii-parser.js            # Đọc tag [Component#key: Prop: Value], text và khung lồng nhau từ ASCII
