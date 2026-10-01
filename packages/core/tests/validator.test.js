@@ -118,6 +118,11 @@ test('set-links: cần "to" (trừ action back) và các hyperlink đủ trườ
   assert.ok(bad.errors.some(e => e.includes('links[0]')));
 });
 
+test('set-links: action none gỡ tương tác của một layer, không cần "to"', () => {
+  const ok = validateLayout({ action: 'set-links', links: [{ screen: 'a', nodeId: 'I1:2;3:4', action: 'none' }] });
+  assert.equal(ok.valid, true, ok.errors.join('\n'));
+});
+
 test('set-connectors: strokeWeight là số dương (chung hoặc từng dây)', () => {
   const base = { action: 'set-connectors', template: '12481:256394' };
   assert.equal(validateLayout({ ...base, strokeWeight: 2, connectors: [{ screen: 'a', to: 'b', strokeWeight: 3 }] }).valid, true);

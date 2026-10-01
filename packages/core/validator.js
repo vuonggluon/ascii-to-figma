@@ -369,8 +369,8 @@ function validateLinks(payload, report) {
     return payload[name];
   };
   list("links", ["screen"]).forEach((entry, i) => {
-    if (entry.action === "back") return;
-    if (typeof entry.to !== "string" || !entry.to) report.error(`links[${i}] cần "to" (key màn hình đích) hoặc action "back"`);
+    if (entry.action === "back" || entry.action === "none") return; // "none": no interaction on that layer (removes the one it has)
+    if (typeof entry.to !== "string" || !entry.to) report.error(`links[${i}] cần "to" (key màn hình đích) hoặc action "back" / "none"`);
   });
   list("hyperlinks", ["screen", "node", "to"]);
   list("starts", ["screen"]);

@@ -3319,7 +3319,7 @@ async function handleSetLinks(payload, requestId) {
   let missing = 0;
   for (const link of links) {
     const from = await frameOf(link.screen);
-    const to = link.action === "back" ? from : await frameOf(link.to);
+    const to = link.action === "back" || link.action === "none" ? from : await frameOf(link.to);
     if (!from || !to) {
       warn(`link ${link.screen} → ${link.to}: không có màn hình "${!from ? link.screen : link.to}"`);
       missing++;
@@ -3341,7 +3341,7 @@ async function handleSetLinks(payload, requestId) {
       source = layer;
     }
     if (!bySource.has(source.id)) bySource.set(source.id, { node: source, reactions: [] });
-    bySource.get(source.id).reactions.push(reactionFor(link, to));
+    if (link.action !== "none") bySource.get(source.id).reactions.push(reactionFor(link, to)); // "none": the layer ends up without interaction
   }
   let linked = 0;
   for (const { node, reactions } of bySource.values()) {
