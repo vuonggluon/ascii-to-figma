@@ -3248,6 +3248,14 @@ function findLayerBySpec(root, spec) {
   return current;
 }
 
+// What a static wire says: the gesture, since the line already starts at the element that is touched
+function triggerLabel(trigger) {
+  const kind = String(trigger || "tap").toLowerCase();
+  if (kind.startsWith("delay")) return `After ${Number(kind.split(":")[1]) || 1}s`;
+  if (kind === "drag") return "Drag";
+  return "Tap";
+}
+
 function reactionFor(link, destination) {
   const kind = String(link.trigger || "tap");
   let trigger = { type: "ON_CLICK" };
@@ -3530,7 +3538,7 @@ function rowBottomOf(frame) {
   const page = pageOf(frame);
   const y = boxOf(frame).y;
   let bottom = 0;
-  for (const other of page.children) {
+  for (const other of (frame.parent && frame.parent.type === "SECTION" ? frame.parent : page).children) { // the frames of its own Section, or of the page
     if (other.type !== "FRAME") continue;
     const box = boxOf(other);
     if (Math.abs(box.y - y) < 2) bottom = Math.max(bottom, box.y + box.height);
@@ -3587,20 +3595,32 @@ async function handleSetConnectors(payload, requestId) {
   if (!template || template.type !== "CONNECTOR") throw new Error(`"template" phải là id của một connector trong file (nhận: ${payload.template})`);
   const frames = new Map();
   const frameOf = async key => {
-    if (!frames.has(key)) frames.set(key, await findScreenByKey(String(key)));
+    if (!frames.has(key)) frames.set(key, await resolveScreenRef(String(key)));
     return frames.get(key);
   };
 
   let cleared = 0;
   if (payload.reset !== false) {
-    const pages = new Set([pageOf(template)]);
-    for (const key of Object.keys(readScreenIndex())) {
-      const frame = await frameOf(key);
-      if (frame) pages.add(pageOf(frame));
+    const isOurs = n => n.type === "CONNECTOR" ? (n.getPluginData(PD_CONNECTOR) === "1" || n.name.includes(" → ")) : (n.type === "RECTANGLE" && n.getPluginData(PD_CONNECTOR) === "wp");
+    // Screens that sit in a Section (hand-made flows): only the lines of that Section go. Keyed screens: the pages they are on
+    const sections = new Set();
+    let wholePages = false;
+    for (const entry of Array.isArray(payload.connectors) ? payload.connectors : []) {
+      const frame = await frameOf(entry.screen);
+      if (frame && frame.parent && frame.parent.type === "SECTION") sections.add(frame.parent); else wholePages = true;
     }
-    for (const page of pages) {
-      await loadPage(page);
-      for (const node of page.findAll(n => n.id !== template.id && ((n.type === "CONNECTOR" && (n.getPluginData(PD_CONNECTOR) === "1" || n.name.includes(" → "))) || (n.type === "RECTANGLE" && n.getPluginData(PD_CONNECTOR) === "wp")))) {
+    const scopes = [];
+    if (wholePages || !sections.size) {
+      const pages = new Set([pageOf(template)]);
+      for (const key of Object.keys(readScreenIndex())) {
+        const frame = await frameOf(key);
+        if (frame) pages.add(pageOf(frame));
+      }
+      for (const page of pages) { await loadPage(page); scopes.push(page); }
+    }
+    scopes.push(...sections);
+    for (const scope of scopes) {
+      for (const node of scope.findAll(n => n.id !== template.id && isOurs(n))) {
         if (node.removed) continue; // taken away together with a waypoint it was attached to
         try { node.remove(); cleared++; } catch (e) { /* already gone */ }
       }
@@ -3626,7 +3646,11 @@ async function handleSetConnectors(payload, requestId) {
       const to = await frameOf(entry.to);
       if (!from || !to) { warn(`connector ${entry.screen} → ${entry.to}: thiếu màn hình`); missing++; continue; }
       let source = from;
-      if (entry.node) {
+      if (entry.nodeId) { // exact layer of a hand-made screen (a node id, also inside instances: "I160:11196;3325:4208")
+        const node = await getNodeByIdSafe(String(entry.nodeId));
+        if (!node || node.removed || !isInside(node, from)) { warn(`connector ${entry.screen} nodeId "${entry.nodeId}": không có node này trong màn hình`); missing++; continue; }
+        source = node;
+      } else if (entry.node) {
         const found = findNodeByKeyPath(from, String(entry.node));
         if (found.error) { warn(`connector ${entry.screen}/${entry.node}: ${found.error}`); missing++; continue; }
         source = found.node;
@@ -3636,31 +3660,73 @@ async function handleSetConnectors(payload, requestId) {
         if (!layer) { warn(`connector ${entry.screen}/${entry.node || ""} layer "${entry.layer}": không thấy layer đang hiện`); missing++; continue; }
         source = layer;
       }
-      // Connectors cannot attach to a layer inside an instance: use the outermost instance holding it
-      for (let up = source.parent; up && up.type !== "PAGE"; up = up.parent) if (up.type === "INSTANCE") source = up;
-      const stops = planRoute(source, from, to, router);
+      const element = source !== from ? source : null; // the thing that is tapped: the line starts there, not at the screen's edge
+      // The lines live next to the screens they join (the Section or the page that holds them), not wherever the template was pasted
+      const host = from.parent && (from.parent.type === "SECTION" || from.parent.type === "PAGE") ? from.parent : originalParent;
       const made = [];
       try {
+        // A connector cannot attach to a layer inside an instance, so the line is attached to an invisible 2×2 marker laid on the
+        // element's edge; the marker lives in the screen (it moves with it) and is removed with the lines by `reset`
+        const frameBox = boxOf(from);
+        const forward = boxOf(to).x >= frameBox.x;
+        const hostOrigin = host.type === "PAGE" ? { x: 0, y: 0 } : boxOf(host);
+        if (element) {
+          const box = boxOf(element);
+          const spot = figma.createRectangle();
+          spot.resize(2, 2);
+          spot.fills = [];
+          spot.name = `(dây nối · điểm chạm) ${String(entry.label || triggerLabel(entry.trigger))}`;
+          spot.setPluginData(PD_CONNECTOR, "wp");
+          const holderOfSpot = from.type === "FRAME" ? from : host;
+          holderOfSpot.appendChild(spot);
+          if (holderOfSpot.layoutMode && holderOfSpot.layoutMode !== "NONE") spot.layoutPositioning = "ABSOLUTE";
+          const origin = holderOfSpot === from ? frameBox : (holderOfSpot.type === "PAGE" ? { x: 0, y: 0 } : boxOf(holderOfSpot));
+          spot.x = (forward ? box.x + box.width : box.x) - origin.x - 1; // on the side of the element that faces the next screen
+          spot.y = box.y + box.height / 2 - origin.y - 1;
+          made.push(spot);
+          source = spot;
+        }
+        let stops = planRoute(source, from, to, router);
+        const toBox = boxOf(to);
+        const columnGap = toBox.x - (frameBox.x + frameBox.width);
+        if (element && Math.abs(toBox.x - frameBox.x) < 10 && Math.abs(toBox.y - frameBox.y) > 10) {
+          // Same column, another row: down (or up) the gutter on the right, then into the side of the target, in straight runs
+          const eb = boxOf(element), gx = frameBox.x + frameBox.width + 60, down = toBox.y > frameBox.y;
+          stops = [
+            { node: source, out: "RIGHT" },
+            { x: gx, y: eb.y + eb.height / 2, in: "LEFT", out: down ? "BOTTOM" : "TOP" },
+            { x: gx, y: toBox.y + toBox.height / 2, in: down ? "TOP" : "BOTTOM", out: "LEFT" },
+            { node: to, in: "RIGHT" }
+          ];
+        } else if (element && columnGap >= 0 && columnGap < 300) {
+          // The next column, in whatever row: the gutter between the columns is free, the line finds its own way through it
+          stops = [{ node: source, out: "RIGHT" }, { node: to, in: "LEFT" }];
+        }
+        if (element && stops.length === 2) {
+          // Next screen: first leave the tapped screen in a straight run, so the label sits in the gap and not over the screen
+          const eb = boxOf(element);
+          stops.splice(1, 0, { x: forward ? frameBox.x + frameBox.width + 24 : frameBox.x - 24, y: eb.y + eb.height / 2, in: forward ? "LEFT" : "RIGHT", out: forward ? "RIGHT" : "LEFT" });
+        }
         // Waypoints first (invisible 2×2 rectangles), then one connector per stretch
         for (const stop of stops) {
           if (stop.node) continue;
           const dot = figma.createRectangle();
           dot.resize(2, 2);
-          dot.x = stop.x - 1;
-          dot.y = stop.y - 1;
+          dot.x = stop.x - 1 - hostOrigin.x;
+          dot.y = stop.y - 1 - hostOrigin.y;
           dot.fills = [];
           dot.name = "(dây nối · điểm chuyển hướng)";
           dot.setPluginData(PD_CONNECTOR, "wp");
-          originalParent.appendChild(dot);
+          host.appendChild(dot);
           stop.node = dot;
           made.push(dot);
         }
-        const label = String(entry.label || "Tap");
-        const middle = Math.floor((stops.length - 2) / 2);
+        const label = String(entry.label || triggerLabel(entry.trigger));
+        const middle = element && stops.length === 3 ? 1 : Math.floor((stops.length - 2) / 2); // from an element: the label rides the last stretch, in the gap
         for (let i = 0; i < stops.length - 1; i++) {
           const copy = holder.clone();
           const line = copy.children[0];
-          originalParent.appendChild(line);
+          host.appendChild(line);
           made.push(line);
           copy.remove();
           const last = i === stops.length - 2;
@@ -3668,8 +3734,11 @@ async function handleSetConnectors(payload, requestId) {
           line.connectorStart = { endpointNodeId: stops[i].node.id, magnet: stops[i].out };
           line.connectorEnd = { endpointNodeId: stops[i + 1].node.id, magnet: stops[i + 1].in };
           if (!last) line.connectorEndStrokeCap = "NONE";
+          if (i === 0 && element) line.connectorStartStrokeCap = String(entry.startCap || "CIRCLE_FILLED"); // a dot on the tapped element
           line.text.characters = i === middle ? label : "";
           line.dashPattern = entry.dashed ? [8, 8] : [];
+          const weight = Number(entry.strokeWeight !== undefined ? entry.strokeWeight : payload.strokeWeight);
+          if (Number.isFinite(weight) && weight > 0) line.strokeWeight = weight; // else the template's own width
           line.setPluginData(PD_CONNECTOR, "1");
         }
         created++;

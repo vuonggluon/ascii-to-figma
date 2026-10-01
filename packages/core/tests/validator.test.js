@@ -118,6 +118,13 @@ test('set-links: cần "to" (trừ action back) và các hyperlink đủ trườ
   assert.ok(bad.errors.some(e => e.includes('links[0]')));
 });
 
+test('set-connectors: strokeWeight là số dương (chung hoặc từng dây)', () => {
+  const base = { action: 'set-connectors', template: '12481:256394' };
+  assert.equal(validateLayout({ ...base, strokeWeight: 2, connectors: [{ screen: 'a', to: 'b', strokeWeight: 3 }] }).valid, true);
+  assert.equal(validateLayout({ ...base, strokeWeight: 0, connectors: [{ screen: 'a', to: 'b' }] }).valid, false);
+  assert.equal(validateLayout({ ...base, connectors: [{ screen: 'a', to: 'b', strokeWeight: 'dày' }] }).valid, false);
+});
+
 test('set-connectors: cần template là id node và các dây có "to"', () => {
   assert.equal(validateLayout({ action: 'set-connectors', template: '12481:256394', connectors: [{ screen: 'a', to: 'b', label: 'Tap' }] }).valid, true);
   const bad = validateLayout({ action: 'set-connectors', template: 'abc', connectors: [{ screen: 'a' }] });

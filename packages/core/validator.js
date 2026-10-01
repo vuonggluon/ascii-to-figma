@@ -429,6 +429,8 @@ export function validateLayout(payload) {
         if (typeof payload.adopt !== "string" || !NODE_ID.test(payload.adopt)) report.error(`adopt phải là id "123:456" của một connector`);
       } else if (typeof payload.template !== "string" || !NODE_ID.test(payload.template)) report.error(`set-connectors cần "template" (id "123:456" của connector mẫu)`);
       validateLinks({ links: payload.connectors }, report);
+      const weights = [payload.strokeWeight, ...(Array.isArray(payload.connectors) ? payload.connectors.map(c => isObject(c) ? c.strokeWeight : undefined) : [])];
+      if (weights.some(w => w !== undefined && !(Number.isFinite(w) && w > 0))) report.error(`strokeWeight phải là số > 0`);
     }
     if (payload.scale !== undefined && !(typeof payload.scale === "number" && payload.scale > 0 && payload.scale <= 4)) {
       report.error(`scale ${JSON.stringify(payload.scale)} phải là số trong (0, 4]`);

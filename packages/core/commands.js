@@ -252,9 +252,11 @@ export async function linkScreens({ links = [], hyperlinks = [], starts = [], re
 }
 
 // Static connectors: copies of a connector already in the file (template id) between the nodes of `connectors`
-// connectors: [{ screen, node?, layer?, to, label?, dashed? }]
-export async function connectScreens({ template, connectors = [], reset = true, adopt, park } = {}, options = {}) {
-  const payload = adopt ? { action: "set-connectors", adopt, park } : { action: "set-connectors", template, connectors, reset };
+// connectors: [{ screen, node?, nodeId?, layer?, to, label?, trigger?, dashed?, strokeWeight?, startCap? }] — screen / to are keys, or the node id ("160:15229")
+// of a frame a2f did not build; node / nodeId / layer = the tapped element (the line starts there); label defaults to the gesture (trigger: tap | drag | delay:<s>);
+// strokeWeight (also at the top level) overrides the template's line width
+export async function connectScreens({ template, connectors = [], reset = true, adopt, park, strokeWeight } = {}, options = {}) {
+  const payload = adopt ? { action: "set-connectors", adopt, park } : { action: "set-connectors", template, connectors, reset, ...(strokeWeight !== undefined ? { strokeWeight } : {}) };
   const validation = validateLayout(payload);
   if (!validation.valid) return { ok: false, errors: validation.errors };
   const { result } = await runOnFigma(payload, options);
